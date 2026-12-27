@@ -16,7 +16,11 @@ jobs:
           clang++ -std=c++17 -I src tests/profile_store_test.cpp src/stores/profile_store.cpp -o /tmp/profile_store_test
           /tmp/profile_store_test
       - name: Install build deps
-        run: brew install cmake ninja pkgconf sdl2-compat llvm@18 python
+        run: brew list cmake >/dev/null 2>&1 || brew install cmake
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          brew list pkgconf >/dev/null 2>&1 || brew install pkgconf
+          brew list sdl2-compat >/dev/null 2>&1 || brew install sdl2-compat
+          brew list llvm@18 >/dev/null 2>&1 || brew install llvm@18
       - name: Fetch pinned deps
         run: scripts/fetch-deps.sh
       - name: Host build
