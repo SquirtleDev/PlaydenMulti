@@ -14,8 +14,11 @@ int main(){auto root=fs::canonical(fs::temp_directory_path())/"playden-profile-t
  assert(ps.EnsureMigrated(Store::kSteam,"Main",&err));assert(ps.EnsureMigrated(Store::kEpic,"EpicMain",&err));assert(ps.EnsureMigrated(Store::kGog,"GogMain",&err));
  assert(Read(root/"session.v1")=="steam-A");assert(Read(root/"profiles/steam/profile-1/session.v1")=="steam-A");
  struct stat st{};assert(stat((root/"profiles/steam/profile-1/session.v1").c_str(),&st)==0&&(st.st_mode&0777)==0600);
- // 20 slots, unlimited
- std::string last;for(int i=0;i<20;i++)last=ps.AddEmpty(Store::kSteam,&err);assert(ps.List(Store::kSteam).size()>=21);
+ // AddEmpty reuses an empty slot (no Account N+1 every press); filled slots unlimited
+ auto first_empty=ps.AddEmpty(Store::kSteam,&err);assert(ps.AddEmpty(Store::kSteam,&err)==first_empty);
+ std::string last=first_empty;
+ for(int i=0;i<20;i++){assert(ps.SwitchTo(Store::kSteam,last,&err));Write(root/"session.v1","steam-fill-"+std::to_string(i));assert(ps.SnapshotActive(Store::kSteam,last,"Fill",&err));last=ps.AddEmpty(Store::kSteam,&err);}
+ assert(ps.List(Store::kSteam).size()>=21);
  // switch to empty, login B, snapshot, switch back (rotation saved)
  assert(ps.SwitchTo(Store::kSteam,last,&err));assert(!fs::exists(root/"session.v1"));
  Write(root/"session.v1","steam-B");assert(ps.SnapshotActive(Store::kSteam,last,"Second",&err));
@@ -29,4 +32,8 @@ int main(){auto root=fs::canonical(fs::temp_directory_path())/"playden-profile-t
  assert(ps.SwitchTo(Store::kEpic,"profile-1",&err));assert(Read(root/"epic/session")=="epic-A");
  // remove non-active only
  assert(!ps.Remove(Store::kSteam,last,&err));assert(ps.SwitchTo(Store::kSteam,"profile-1",&err));assert(ps.Remove(Store::kSteam,last,&err));
+ // Reconcile: active empty slot + stale copy of another slot -> stale deleted; new login kept
+ auto rec=ps.AddEmpty(Store::kGog,&err);assert(ps.SwitchTo(Store::kGog,rec,&err));assert(!fs::exists(root/"gog/session"));
+ Write(root/"gog/session","gog-A");ps.ReconcileActive(Store::kGog);assert(!fs::exists(root/"gog/session"));
+ Write(root/"gog/session","gog-NEW");ps.ReconcileActive(Store::kGog);assert(Read(root/"gog/session")=="gog-NEW");
  std::printf("profile_store ok\n");return 0;}
