@@ -869,7 +869,7 @@ void TuningFileDefaultsAndValidation(const std::filesystem::path& root) {
   std::filesystem::create_directories(root);
   const auto path = (root / "tuning").string();
   auto tuning = ReadDownloadTuning(path);
-  CHECK(tuning.slots == 4 && tuning.ahead_files == 256);
+  CHECK(tuning.slots == 8 && tuning.ahead_files == 256);
   std::ofstream(path) << "slots=8\nahead=12\n";
   tuning = ReadDownloadTuning(path);
   CHECK(tuning.slots == 8 && tuning.ahead_files == 12);
@@ -880,14 +880,14 @@ void TuningFileDefaultsAndValidation(const std::filesystem::path& root) {
   std::ofstream(path) << "server=" << longest << "\n";
   CHECK(ReadDownloadTuning(path).preferred_server == longest);
   std::ofstream(path) << "slots=99\n";
-  CHECK(ReadDownloadTuning(path).slots == 8);
+  CHECK(ReadDownloadTuning(path).slots == 16);
   std::ofstream(path) << "slots=0\n";
   CHECK(ReadDownloadTuning(path).slots == 1);
   for (const auto text : {"slots=8\nahead=-1\n", "slots=abc\n", "slots=8garbage\n", "unknown=1\n", "slots=8\nslots=1\n", "server=bad host\n",
                           "server=https://host\n", "server=host\nserver=other\n", "server=\n"}) {
     std::ofstream(path) << text;
     tuning = ReadDownloadTuning(path);
-    CHECK(tuning.slots == 4 && tuning.ahead_files == 256 && tuning.preferred_server.empty());
+    CHECK(tuning.slots == 8 && tuning.ahead_files == 256 && tuning.preferred_server.empty());
   }
 }
 
