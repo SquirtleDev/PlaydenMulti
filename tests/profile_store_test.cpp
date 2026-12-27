@@ -8,7 +8,7 @@
 namespace fs=std::filesystem; using namespace playden::profiles;
 static std::string Read(fs::path p){std::ifstream f(p);return std::string(std::istreambuf_iterator<char>(f),{});}
 static void Write(fs::path p,std::string v){fs::create_directories(p.parent_path());std::ofstream f(p);f<<v;}
-int main(){auto root=fs::temp_directory_path()/"playden-profile-test";fs::remove_all(root);fs::create_directories(root);
+int main(){auto root=fs::canonical(fs::temp_directory_path())/"playden-profile-test";fs::remove_all(root);fs::create_directories(root);
  Write(root/"session.v1","steam-A");Write(root/"epic/session","epic-A");Write(root/"gog/session","gog-A");
  ProfileStore ps(root.string());std::string err;
  assert(ps.EnsureMigrated(Store::kSteam,"Main",&err));assert(ps.EnsureMigrated(Store::kEpic,"EpicMain",&err));assert(ps.EnsureMigrated(Store::kGog,"GogMain",&err));
