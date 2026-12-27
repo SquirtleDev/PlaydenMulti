@@ -5,7 +5,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-15, macos-26-intel, macos-15-intel]
+        runner: [macos-26, macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
@@ -20,16 +20,8 @@ jobs:
           brew list cmake >/dev/null 2>&1 || brew install cmake
           brew list ninja >/dev/null 2>&1 || brew install ninja
           brew list pkgconf >/dev/null 2>&1 || brew install pkgconf
-          if brew list llvm@18 >/dev/null 2>&1; then
-            echo "LLVM_CONFIG=$(brew --prefix llvm@18)/bin/llvm-config" >> "$GITHUB_ENV"
-          elif [ "$(uname -m)" = "x86_64" ]; then
-            curl -fsSL -o /tmp/llvm.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-18.1.8/clang+llvm-18.1.8-x86_64-apple-darwin.tar.xz
-            mkdir -p /tmp/llvm18 && tar -xJf /tmp/llvm.tar.xz -C /tmp/llvm18 --strip-components=1
-            echo "LLVM_CONFIG=/tmp/llvm18/bin/llvm-config" >> "$GITHUB_ENV"
-          else
-            brew install llvm@18
-            echo "LLVM_CONFIG=$(brew --prefix llvm@18)/bin/llvm-config" >> "$GITHUB_ENV"
-          fi
+          brew list llvm@18 >/dev/null 2>&1 || brew install llvm@18
+          echo "LLVM_CONFIG=$(brew --prefix llvm@18)/bin/llvm-config" >> "$GITHUB_ENV"
       - name: Fetch pinned deps
         run: scripts/fetch-deps.sh
       - name: PS5 package
