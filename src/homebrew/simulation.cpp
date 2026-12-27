@@ -12172,8 +12172,8 @@ void Simulation::rebuild_view() {
             auto& slow = add("settings-downloads-slow", RowKind::Toggle, "Downloads for slow networks", "toggle-downloads-slow");
             slow.selected = state_.downloads_slow_network;
             slow.subtitle = state_.downloads_slow_network
-                ? "8 pieces at a time. Turn it off if downloads got slower."
-                : "Off: 4 pieces at a time. Turn it on if downloads stay near 1 MB/s.";
+                ? "16 pieces at a time. Turn it off if downloads got slower."
+                : "Off: 8 pieces at a time. Turn it on if downloads stay near 1 MB/s.";
         }
         begin_section("Web access");
         {
