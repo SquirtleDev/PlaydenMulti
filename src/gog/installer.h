@@ -87,7 +87,7 @@ inline constexpr char kUpdateFilesName[] = "files";
 inline constexpr char kUpdatePathsName[] = "paths";
 // Free space kept beyond the download, as steam::kInstallSpaceMargin.
 inline constexpr std::uint64_t kGogSpaceMargin = 64ull * 1024 * 1024;
-inline constexpr int kDefaultParallel = 4;
+inline constexpr int kDefaultParallel = 8;
 inline constexpr int kMaxParallel = 16;
 // Explicit stacks (the console's default is small): the planner parses JSON and makes TLS connections.
 inline constexpr std::size_t kWorkerStackBytes = 256 * 1024;
