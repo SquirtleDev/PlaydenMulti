@@ -217,6 +217,29 @@ std::vector<const Game*> filtered_games(const State& state)
         result.push_back(&game);
     }
 
+    // Dedupe (PlaydenMulti): in All scope with no store filter, same game on multiple
+    // stores shows once. Prefer installed, then Steam > Epic > GOG > EA > Local.
+    // Other copies stay reachable as "Also on <store>" in the install sheet.
+    if (state.library.scope == "all" && !store_filter && !collection && !store_collection) {
+        auto norm = [](const std::string& t){ std::string o; for (unsigned char c : t) if (std::isalnum(c)) o += char(std::tolower(c)); return o; };
+        auto rank = [&](const Game* g){
+            int store_rank = g->id.store == Store::kSteam ? 0 : g->id.store == Store::kEpic ? 1 : g->id.store == Store::kGog ? 2 : g->id.store == Store::kEa ? 3 : 4;
+            return (installed(state, g->id) ? 0 : 10) + store_rank;
+        };
+        std::map<std::string, const Game*> best;
+        std::vector<const Game*> deduped;
+        for (const Game* g : result) {
+            const std::string key = norm(g->title);
+            if (key.empty()) { deduped.push_back(g); continue; }
+            auto it = best.find(key);
+            if (it == best.end()) { best[key] = g; deduped.push_back(g); }
+            else if (rank(g) < rank(it->second)) {
+                std::replace(deduped.begin(), deduped.end(), it->second, g);
+                it->second = g;
+            }
+        }
+        result = std::move(deduped);
+    }
     const auto& sort = state.library.view_sort.empty() ? state.library.sort : state.library.view_sort;
     if (sort == "name")
     {
