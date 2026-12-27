@@ -17,6 +17,10 @@ class ProfileStore {
   bool SnapshotActive(Store store, const std::string& slot_id, const std::string& display_name, std::string* error);
   bool SwitchTo(Store store, const std::string& slot_id, std::string* error);
   bool Remove(Store store, const std::string& slot_id, std::string* error);
+  // Startup: active slot empty but active file is a stale copy of another slot (pre-restart
+  // token rewrite) -> delete stale active file so old account cannot poison the new slot.
+  // A differing session (real new login) is kept.
+  void ReconcileActive(Store store);
  private:
   std::string root_;
 };
