@@ -16,6 +16,7 @@
 #include "homebrew/publisher_accounts.hpp"
 #include "stores/registry.h"
 #include "stores/steam.h"
+#include "stores/profile_store.h"
 #include "stores/local/library_source.h"
 #include "steam/download_rate.h"
 #include "steam/download_server_service.h"
@@ -122,6 +123,8 @@ class Controller {
   void SetPublisherAccounts(PublisherAccounts* accounts) { publisher_accounts_ = accounts; }
   // Playden's own update: the controller passes the player's requests on and shows its state.
   void SetSelfUpdate(update::UpdateService* self_update) { self_update_ = self_update; }
+  // PlaydenMulti: user data root holding session files + profiles/ slots.
+  void SetProfileRoot(std::string root) { profile_root_ = std::move(root); profiles_dirty_ = true; }
   // Settings › Web access turns it on and off (once the saved preferences are read); the signed-in account's
   // name and SteamID go to it for redaction. Shutdown stops it.
   void SetWebAccess(web::Service* web) { web_ = web; }
@@ -195,6 +198,11 @@ class Controller {
   void UseMethod(bool password);
   void BeginPassword();
   void SignOut(bool switch_account);
+  void RefreshProfiles();
+  void HandleProfileAction(const ServiceRequest& request);
+  std::string profile_root_;
+  bool profiles_dirty_ = true;
+  std::map<Store, std::string> profile_snapshot_names_;
   void Reauthenticate();
   // quiet: an automatic retry keeps the failure on screen instead of showing Restoring.
   void Restore(bool quiet = false);

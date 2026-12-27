@@ -676,7 +676,7 @@ int main() {
         playden::app::AppendLogLine(log_root, "update.log",
                                     "self-update: Playden " + playden::update::CurrentVersion().ToString() + " started");
         self_update.Start();
-        self_update.Check(false);
+        // PlaydenMulti: deliberately no self_update.Check() — stock updates would replace this fork.
         // "Export as file" writes into its own folder beside the logs (/data/playden/exported-recipes), readable over
         // FTP but never in a log report. Older versions wrote into the logs folder: those move once.
         const auto exported_recipes = std::filesystem::path(log_root).parent_path() / playden::kExportedRecipesFolder;
@@ -1687,6 +1687,8 @@ int main() {
         if (epic) store_details.SetResolver(playden::Store::kEpic, epic->StoreDetailsResolver());
         if (ea) store_details.SetResolver(playden::Store::kEa, ea->StoreDetailsResolver());
         services.SetStoreDetails(&store_details);
+        services.SetProfileRoot(user_root);
+        // PlaydenMulti fork: no stock self-update (it would overwrite the fork). Kit/pack checks stay.
         services.SetSelfUpdate(&self_update);
         // Without a runtime here the installed games' recipes are unknown: nothing is collected.
         services.SetCommunityRecipes(community.get(), community_keep, /*no_runtime_installs=*/false);

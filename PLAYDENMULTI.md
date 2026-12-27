@@ -1,0 +1,25 @@
+# PlaydenMulti
+
+Fork of [Playden](https://github.com/leolobato/playden-ps5) (GPL-3.0) adding saved
+multi-account switching for Steam, Epic and GOG. Same app title `FAKE77031`, same
+`/data/playden` data — installing over stock Playden keeps your existing login.
+
+## How it works
+
+- Settings › Accounts › Steam / Epic / GOG › **Steam accounts…** (etc.) lists saved
+  accounts, **Add account…**, and **Remove** for non-active accounts.
+- Your current sign-in is copied (never moved) to Profile 1 on first run. No relogin.
+- Switching saves the current account first (captures rotated tokens), swaps the
+  session file atomically (0600), and takes effect after you restart Playden.
+- Switching is blocked while a game is running or a download is active.
+- Unlimited slots. Only sign in with accounts you own. There is no token
+  export/share feature; saved sign-ins stay on this PS5, unencrypted like upstream,
+  so more accounts means more to protect — remove slots you don't use.
+- Stock self-update is disabled in this fork so an upstream update can't overwrite
+  it. Runtime kit and publisher pack checks still run.
+
+## Install
+
+Back up `/data/playden/user` first. Copy the built `FAKE77031` folder over
+`/data/homebrew/FAKE77031`, let ShadowMount rescan, launch. Rollback: reinstall
+the stock app folder; your data and logins are untouched.

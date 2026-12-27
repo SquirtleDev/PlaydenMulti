@@ -1043,6 +1043,8 @@ std::string action_label(const std::string& key) {
         {"inject-logs-ready", "Inject ready logs"}, {"account-auth", "Authentication"},
         {"account-last-sync", "Last library sync"}, {"account-sync", "Sync now"},
         {"account-recover", "Reconnect account"}, {"account-switch", "Switch account…"},
+        {"profiles-steam", "Steam accounts…"}, {"profiles-epic", "Epic accounts…"}, {"profiles-gog", "GOG accounts…"},
+        {"profile-add-steam", "Add Steam account…"}, {"profile-add-epic", "Add Epic account…"}, {"profile-add-gog", "Add GOG account…"},
         {"account-reauth", "Sign in again"}, {"gog-sign-in", "Sign in…"}, {"gog-refresh", "Refresh library"},
         {"gog-signout-confirm", "Sign out…"}, {"gog-web-on", "Turn on web access"}, {"gog-stay", "Stay signed in"},
         {"gog-back", "Back"}, {"gog-retry", "Try again"},
@@ -4624,10 +4626,14 @@ void Simulation::apply_live_volume_usage() {
 }
 
 void Simulation::RequestServiceAction(ServiceRequest request) {
-    if (live()) queue_service_action(request.action, request.store);
+    if (live()) queue_service_action(request.action, request.store, request.profile_id);
+}
+void Simulation::ProfileNotice(const std::string& message, const std::string& detail, bool failure) {
+    push_notice({"profiles", message, "", false, kLiveNoticeSeconds * 2, failure, detail});
+    rebuild_view();
 }
 
-void Simulation::queue_service_action(ServiceAction action, Store store) {
+void Simulation::queue_service_action(ServiceAction action, Store store, std::string profile_id) {
     constexpr std::size_t kMaxPendingActions = 32;
     const bool barrier = action == ServiceAction::SignOut || action == ServiceAction::SwitchAccount;
     if (barrier && std::find_if(pending_service_actions_.begin(), pending_service_actions_.end(), [&](const ServiceRequest& pending) {
@@ -4641,7 +4647,7 @@ void Simulation::queue_service_action(ServiceAction action, Store store) {
         if (disposable == pending_service_actions_.end()) return;
         pending_service_actions_.erase(disposable);
     }
-    pending_service_actions_.push_back({action, store});
+    pending_service_actions_.push_back({action, store, std::move(profile_id)});
 }
 
 bool Simulation::other_account_signed_in() const {
@@ -9151,6 +9157,22 @@ void Simulation::rebuild_view() {
                 continue;
             }
             item.dangerous = modal.destructive && action_key != "cancel";
+            if (action_key.rfind("profile-switch:", 0) == 0 || action_key.rfind("profile-remove:", 0) == 0) {
+                const bool remove = action_key.rfind("profile-remove:", 0) == 0;
+                const auto rest = action_key.substr(remove ? 15 : 15);
+                const auto sep = rest.find(':');
+                const auto slot = sep == std::string::npos ? std::string() : rest.substr(sep + 1);
+                for (const auto& profile : state_.profiles)
+                    if (profile.id == slot) {
+                        item.title = (remove ? "Remove " : "") + profile.display_name +
+                                     (profile.active ? " (current)" : profile.has_session ? "" : " (not signed in)");
+                        item.subtitle = remove ? "Deletes only this saved sign-in on this PS5."
+                                               : profile.active ? "This account is already active."
+                                                                : "Switches after you restart Playden.";
+                        item.enabled = remove ? !profile.active : !profile.active;
+                        item.dangerous = remove;
+                    }
+            }
             // The Cloud saves choice: under each button, what it does.
             if (modal.saves_game.valid() && (action_key == "cloud-use-cloud" || action_key == "cloud-use-local")) {
                 if (const auto found = state_.cloud.find(modal.saves_game); found != state_.cloud.end() && found->second.choices) {
@@ -16211,6 +16233,63 @@ void Simulation::activate() {
         if (live()) persistence_retry_requested_ = true;
         else { state_.persistence_available = true; save_profile(); }
     }
+    else if (action_name.rfind("profiles-", 0) == 0 || action_name.rfind("profile-add-", 0) == 0 ||
+             action_name.rfind("profile-switch:", 0) == 0 || action_name.rfind("profile-remove:", 0) == 0) {
+        // PlaydenMulti: saved accounts per store. Switching swaps the saved sign-in file and takes
+        // effect on restart, so live services never see a half-swapped session.
+        const auto store_of = [](const std::string& name) {
+            return name == "epic" ? Store::kEpic : name == "gog" ? Store::kGog : Store::kSteam;
+        };
+        const auto store_name = [](Store store) {
+            return store == Store::kEpic ? "epic" : store == Store::kGog ? "gog" : "steam";
+        };
+        const auto store_label = [](Store store) {
+            return store == Store::kEpic ? "Epic" : store == Store::kGog ? "GOG" : "Steam";
+        };
+        const bool busy = state_.session == SessionState::Running || state_.session == SessionState::Launching ||
+                          state_.session == SessionState::Preparing ||
+                          std::any_of(state_.jobs.begin(), state_.jobs.end(), [](const Job& job) {
+                              return job.state == JobState::Downloading || job.state == JobState::Verifying ||
+                                     job.state == JobState::Pausing;
+                          });
+        if (action_name.rfind("profiles-", 0) == 0) {
+            const Store store = store_of(action_name.substr(9));
+            std::vector<std::string> actions;
+            for (const auto& profile : state_.profiles)
+                if (profile.store == store)
+                    actions.push_back("profile-switch:" + std::string(store_name(store)) + ":" + profile.id);
+            actions.push_back("profile-add-" + std::string(store_name(store)));
+            for (const auto& profile : state_.profiles)
+                if (profile.store == store && !profile.active)
+                    actions.push_back("profile-remove:" + std::string(store_name(store)) + ":" + profile.id);
+            actions.push_back("cancel");
+            ModalEntry sheet{"profiles-" + std::string(store_name(store)),
+                             std::string(store_label(store)) + " accounts", state_.navigation.focus_key,
+                             std::move(actions), 0, false};
+            sheet.body = busy ? "Finish or pause downloads and close the running game before switching accounts."
+                              : "Your current sign-in is saved automatically. Switching or adding an account "
+                                "takes effect after you restart Playden. Only sign in with accounts you own.";
+            open_modal(std::move(sheet));
+        } else if (busy) {
+            push_notice({"profiles", "Can't switch accounts now", "", false, kLiveNoticeSeconds * 2, true,
+                         "Finish or pause downloads and close the running game first."});
+        } else if (action_name.rfind("profile-add-", 0) == 0) {
+            const Store store = store_of(action_name.substr(12));
+            close_modal();
+            if (live()) queue_service_action(ServiceAction::AddProfile, store);
+        } else {
+            const bool remove = action_name.rfind("profile-remove:", 0) == 0;
+            const auto rest = action_name.substr(15);
+            const auto sep = rest.find(':');
+            if (sep != std::string::npos) {
+                const Store store = store_of(rest.substr(0, sep));
+                close_modal();
+                if (live())
+                    queue_service_action(remove ? ServiceAction::RemoveProfile : ServiceAction::SwitchProfile,
+                                         store, rest.substr(sep + 1));
+            }
+        }
+    }
     else if (action_name == "gog-sign-in") open_gog_sign_in();
     else if (action_name == "gog-account") open_gog_account();
     else if (action_name == "gog-refresh") {
@@ -16292,7 +16371,7 @@ void Simulation::activate() {
         // A new QR sign-in for the same account: a fresh token, keeping the library and organization.
         if (live() && (state_.account().authentication == AuthState::SignedIn || state_.account().authentication == AuthState::Offline))
             actions.push_back("account-reauth");
-        actions.push_back("account-switch");
+        actions.push_back("profiles-steam");
         if (state_.account().authentication != AuthState::SignedOut) actions.push_back("signout-confirm");
         actions.push_back("cancel");
         open_modal({"account", state_.account().display_name.empty() ? "Account" : state_.account().display_name, state_.navigation.focus_key, std::move(actions), 0, false});
@@ -16369,7 +16448,7 @@ void Simulation::activate() {
         state_.navigation.modals.clear();
         if (live()) open_sign_in(true);
     }
-    else if (action_name == "account-switch") { pending_destructive_action_ = "account-switch"; open_modal({"confirmation", "Switch account? Current account cache will be cleared.", state_.navigation.focus_key, {"cancel", "confirm-destructive"}, 0, true}); }
+    else if (action_name == "account-switch") { /* legacy: profiles-steam replaces it in the sheet */ }
 }
 
 bool Simulation::action(const std::string& logical_action, bool repeat) {
@@ -18736,9 +18815,9 @@ namespace {
 std::vector<std::string> gog_account_actions(const Account& account) {
     std::vector<std::string> actions;
     if (account.authentication == AuthState::SignedIn || account.authentication == AuthState::Offline)
-        actions = {"gog-refresh", "gog-signout-confirm"};
+        actions = {"gog-refresh", "profiles-gog", "gog-signout-confirm"};
     else if (account.authentication != AuthState::SigningOut && account.authentication != AuthState::Restoring)
-        actions = {"gog-sign-in"};
+        actions = {"gog-sign-in", "profiles-gog"};
     actions.push_back("cancel");
     return actions;
 }
@@ -18879,9 +18958,9 @@ void Simulation::open_epic_account() {
     const auto& account = state_.account(Store::kEpic);
     std::vector<std::string> actions;
     if (account.authentication == AuthState::SignedIn || account.authentication == AuthState::Offline)
-        actions = {"epic-refresh", "epic-signout-confirm"};
+        actions = {"epic-refresh", "profiles-epic", "epic-signout-confirm"};
     else if (account.authentication != AuthState::SigningOut && account.authentication != AuthState::Restoring)
-        actions = {"epic-sign-in"};
+        actions = {"epic-sign-in", "profiles-epic"};
     actions.push_back("cancel");
     ModalEntry sheet{"epic-account", account.display_name.empty() ? "Epic" : account.display_name,
                      state_.navigation.focus_key, std::move(actions), 0, false};

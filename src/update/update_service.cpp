@@ -634,6 +634,11 @@ bool UpdateService::SetTrack(UpdateTrack track) {
 }
 
 void UpdateService::Check(bool user_asked) {
+  // PlaydenMulti fork: stock self-update disabled so it cannot overwrite the fork.
+  // Runtime kit and publisher pack checks (CheckKit/CheckPack) are separate and stay on.
+  (void)user_asked;
+  Log("self-update: disabled in PlaydenMulti fork");
+  return;
   {
     std::lock_guard<std::mutex> lock(shared_->mutex);
     const auto phase = shared_->snapshot.phase;
@@ -657,6 +662,8 @@ void UpdateService::Check(bool user_asked) {
 }
 
 void UpdateService::Install() {
+  Log("self-update: install disabled in PlaydenMulti fork");
+  return;
   Run([this] {
     // A track change can arrive while a download is being cancelled or a check is queued.
     // A nightly is held only on the nightly track, a beta on the beta track or above.

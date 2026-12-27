@@ -941,6 +941,7 @@ int main(int argc, char** argv) {
         stores->Add(std::move(local_library));
         services = std::make_unique<playden::homebrew::Controller>(simulation, *stores, persistence.get(), installs.get(),
                                                                    cloud.get(), nullptr, auth_log);
+        services->SetProfileRoot(options->data_directory.string());
         services->SetLocalLibrary(local);
         services->SetDownloadServers(servers.get());
         services->SetWorkshopListing(workshop_listing.get());

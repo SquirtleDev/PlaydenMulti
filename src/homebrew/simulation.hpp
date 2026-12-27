@@ -50,11 +50,21 @@ enum class ModelMode { Simulation, Live };
 // UsePassword/UseQr switch the sign-in screen's method; BeginPassword and SubmitCode carry the form's
 // secrets, which the controller takes with TakeSignInCredentials and TakeGuardCode.
 enum class ServiceAction { BeginQr, CancelQr, SignOut, SwitchAccount, RefreshLibrary, Reauthenticate,
-                           UsePassword, UseQr, BeginPassword, SubmitCode, StaySignedIn };
+                           UsePassword, UseQr, BeginPassword, SubmitCode, StaySignedIn,
+                           AddProfile, SwitchProfile, RemoveProfile };
 // A service action for one store's account. The sign-in actions (QR, password, Steam Guard code) are Steam's.
 struct ServiceRequest {
     ServiceAction action = ServiceAction::BeginQr;
     Store store = Store::kSteam;
+    std::string profile_id;  // SwitchProfile / RemoveProfile: the slot id (never a token)
+};
+// PlaydenMulti: one saved account slot for a store. Names/ids only; no credential reaches the UI.
+struct LiveProfile {
+    Store store = Store::kSteam;
+    std::string id;
+    std::string display_name;
+    bool active = false;
+    bool has_session = false;
 };
 inline bool operator==(const ServiceRequest& request, ServiceAction action) { return request.action == action; }
 inline bool operator!=(const ServiceRequest& request, ServiceAction action) { return request.action != action; }
@@ -1180,6 +1190,7 @@ struct ControllerState {
 struct State {
     // Each store's account. Steam's has its own sign-in screens (sign_in, sign_in_password below).
     std::map<Store, Account> accounts;
+    std::vector<LiveProfile> profiles;  // PlaydenMulti saved accounts, per store
     Account& account(Store store = Store::kSteam) { return accounts[store]; }
     const Account& account(Store store = Store::kSteam) const {
         static const Account none;
@@ -1459,6 +1470,8 @@ public:
     void text(const std::string& utf8);
     // The PS5 system keyboard's accepted text replaces the open editor's value and commits it, as Done does.
     void SubmitEditorText(std::string utf8);
+    void SetProfiles(std::vector<LiveProfile> profiles) { state_.profiles = std::move(profiles); }
+    void ProfileNotice(const std::string& message, const std::string& detail, bool failure);
     void SetSystemKeyboardOpen(bool open) { state_.editor.system_keyboard = open && state_.editor.active; }
     // The PS5 offers every field to its system keyboard: fields open with Playden's keyboard hidden
     // until that one is refused (SetSystemKeyboardOpen(false)).
@@ -2863,7 +2876,7 @@ private:
     [[nodiscard]] playden::runtime::KitCapabilities kit_for(GameId id) const;
     void start_logs();
     void finish_logs();
-    void queue_service_action(ServiceAction action, Store store = Store::kSteam);
+    void queue_service_action(ServiceAction action, Store store = Store::kSteam, std::string profile_id = {});
     // Another store has a signed-in account or games: then Playden opens on Home without Steam.
     [[nodiscard]] bool beyond_steam() const;
     // Another store's account (GOG) is signed in or offline.

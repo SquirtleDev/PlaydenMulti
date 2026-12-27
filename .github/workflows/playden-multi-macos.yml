@@ -1,0 +1,35 @@
+name: PlaydenMulti macOS
+on: [workflow_dispatch, push]
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {submodules: recursive}
+      - name: Profile store host test
+        run: |
+          clang++ -std=c++17 -I src tests/profile_store_test.cpp src/stores/profile_store.cpp -o /tmp/profile_store_test
+          /tmp/profile_store_test
+      - name: Install build deps
+        run: brew install cmake ninja pkgconf sdl2-compat llvm@18 python
+      - name: Fetch pinned deps
+        run: scripts/fetch-deps.sh
+      - name: Host build
+        run: |
+          scripts/build-homebrew.sh
+          cmake --build --preset homebrew-host
+      - name: Host tests
+        run: ctest --preset homebrew-host --output-on-failure
+      - name: PS5 package
+        run: |
+          scripts/build-lapy-helper.sh
+          PLAYDEN_DEV_BUILD=OFF scripts/build-homebrew-ps5.sh
+          ls -la build/homebrew-ps5/dist/FAKE77031
+          ditto -c -k --sequesterRsrc --keepParent build/homebrew-ps5/dist/FAKE77031 PlaydenMulti-FAKE77031.zip
+          shasum -a 256 PlaydenMulti-FAKE77031.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PlaydenMulti-FAKE77031
+          path: PlaydenMulti-FAKE77031.zip
+          if-no-files-found: error

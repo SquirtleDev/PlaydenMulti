@@ -367,11 +367,97 @@ void Controller::AdvanceOrganizationClear() {
            "Sign-out failed. Your saved organization remains. Retry sign-out in Settings.");
   }
 }
+namespace {
+profiles::Store ProfileStoreOf(Store store) {
+  return store == Store::kEpic ? profiles::Store::kEpic
+         : store == Store::kGog ? profiles::Store::kGog : profiles::Store::kSteam;
+}
+const char* ProfileStoreLabel(Store store) {
+  return store == Store::kEpic ? "Epic" : store == Store::kGog ? "GOG" : "Steam";
+}
+}  // namespace
+void Controller::RefreshProfiles() {
+  if (profile_root_.empty()) return;
+  profiles::ProfileStore store(profile_root_);
+  bool changed = profiles_dirty_;
+  for (const Store which : {Store::kSteam, Store::kEpic, Store::kGog}) {
+    const auto& account = model_.state().account(which);
+    const bool signed_in = account.authentication == AuthState::SignedIn ||
+                           account.authentication == AuthState::Offline;
+    std::string error;
+    if (signed_in) {
+      store.EnsureMigrated(ProfileStoreOf(which),
+                           account.display_name.empty() ? "Account" : account.display_name, &error);
+      const auto active = store.ActiveId(ProfileStoreOf(which));
+      if (!active.empty() && profile_snapshot_names_[which] != account.display_name) {
+        if (store.SnapshotActive(ProfileStoreOf(which), active,
+                                 account.display_name.empty() ? "Account" : account.display_name, &error))
+          profile_snapshot_names_[which] = account.display_name;
+        changed = true;
+      }
+    }
+  }
+  if (!changed) return;
+  profiles_dirty_ = false;
+  std::vector<LiveProfile> out;
+  for (const Store which : {Store::kSteam, Store::kEpic, Store::kGog})
+    for (const auto& slot : store.List(ProfileStoreOf(which)))
+      out.push_back({which, slot.id, slot.display_name, slot.active, slot.has_session});
+  model_.SetProfiles(std::move(out));
+}
+void Controller::HandleProfileAction(const ServiceRequest& request) {
+  const auto& state = model_.state();
+  const bool busy = state.session == SessionState::Running || state.session == SessionState::Launching ||
+                    state.session == SessionState::Preparing ||
+                    std::any_of(state.jobs.begin(), state.jobs.end(), [](const Job& job) {
+                      return job.state == JobState::Downloading || job.state == JobState::Verifying ||
+                             job.state == JobState::Pausing;
+                    });
+  if (busy) {
+    model_.ProfileNotice("Can't switch accounts now",
+                         "Finish or pause downloads and close the running game first.", true);
+    return;
+  }
+  if (profile_root_.empty()) {
+    model_.ProfileNotice("Accounts unavailable", "PlaydenMulti profile storage is not configured.", true);
+    return;
+  }
+  profiles::ProfileStore store(profile_root_);
+  const auto which = ProfileStoreOf(request.store);
+  std::string error;
+  bool ok = false;
+  std::string message;
+  if (request.action == ServiceAction::AddProfile) {
+    const auto id = store.AddEmpty(which, &error);
+    ok = !id.empty() && store.SwitchTo(which, id, &error);
+    message = std::string("Add ") + ProfileStoreLabel(request.store) + " account";
+  } else if (request.action == ServiceAction::SwitchProfile) {
+    ok = store.SwitchTo(which, request.profile_id, &error);
+    message = std::string("Switch ") + ProfileStoreLabel(request.store) + " account";
+  } else if (request.action == ServiceAction::RemoveProfile) {
+    ok = store.Remove(which, request.profile_id, &error);
+    message = std::string("Remove ") + ProfileStoreLabel(request.store) + " account";
+  }
+  profiles_dirty_ = true;
+  RefreshProfiles();
+  if (ok && request.action != ServiceAction::RemoveProfile)
+    model_.ProfileNotice(message, "Restart Playden to finish. Your other accounts stay saved.", false);
+  else if (ok)
+    model_.ProfileNotice(message, "That saved sign-in was removed from this PS5.", false);
+  else
+    model_.ProfileNotice(message + " failed", error.empty() ? "Nothing changed." : error, true);
+}
 void Controller::Tick() {
+  RefreshProfiles();
   if (!service_) return;
   model_.SetWallClock(std::chrono::duration_cast<std::chrono::seconds>(
       std::chrono::system_clock::now().time_since_epoch()).count());
   for (const auto request : model_.TakeServiceActions()) {
+    if (request.action == ServiceAction::AddProfile || request.action == ServiceAction::SwitchProfile ||
+        request.action == ServiceAction::RemoveProfile) {
+      HandleProfileAction(request);
+      continue;
+    }
     // Another store's account acts through its own driver; a store without one has nothing to act on.
     if (request.store != Store::kSteam) {
       if (auto* other = FindOtherAccount(request.store)) OtherAccountAction(*other, request.action);

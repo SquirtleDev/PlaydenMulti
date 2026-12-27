@@ -58,7 +58,8 @@ target_link_libraries(playden_steam_core PUBLIC playden_library playden_storage 
 
 add_library(playden_library_service STATIC
     "${CMAKE_SOURCE_DIR}/src/library/service.cpp"
-    "${CMAKE_SOURCE_DIR}/src/stores/registry.cpp")
+    "${CMAKE_SOURCE_DIR}/src/stores/registry.cpp"
+    "${CMAKE_SOURCE_DIR}/src/stores/profile_store.cpp")
 target_include_directories(playden_library_service PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(playden_library_service PUBLIC cxx_std_17)
 target_link_libraries(playden_library_service PUBLIC playden_steam_core)
@@ -194,6 +195,9 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(random_id_test "${CMAKE_SOURCE_DIR}/tests/random_id_test.cpp")
     target_link_libraries(random_id_test PRIVATE playden_storage)
     add_test(NAME random_id COMMAND random_id_test)
+    add_executable(profile_store_test "${CMAKE_SOURCE_DIR}/tests/profile_store_test.cpp")
+    target_link_libraries(profile_store_test PRIVATE playden_library_service)
+    add_test(NAME profile_store COMMAND profile_store_test)
     add_executable(durable_storage_native_policy_test
         "${CMAKE_SOURCE_DIR}/tests/durable_storage_test.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/durable_storage.cpp"
