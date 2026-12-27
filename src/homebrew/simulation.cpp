@@ -1043,7 +1043,7 @@ std::string action_label(const std::string& key) {
         {"inject-logs-ready", "Inject ready logs"}, {"account-auth", "Authentication"},
         {"account-last-sync", "Last library sync"}, {"account-sync", "Sync now"},
         {"account-recover", "Reconnect account"}, {"account-switch", "Switch account…"},
-        {"profiles-steam", "Steam accounts…"}, {"profiles-epic", "Epic accounts…"}, {"profiles-gog", "GOG accounts…"},
+        {"mods-folder", "Mods folder…"}, {"storage-saves", "Storage & saves…"}, {"profiles-steam", "Steam accounts…"}, {"profiles-epic", "Epic accounts…"}, {"profiles-gog", "GOG accounts…"},
         {"profile-add-steam", "Add Steam account…"}, {"profile-add-epic", "Add Epic account…"}, {"profile-add-gog", "Add GOG account…"},
         {"account-reauth", "Sign in again"}, {"gog-sign-in", "Sign in…"}, {"gog-refresh", "Refresh library"},
         {"gog-signout-confirm", "Sign out…"}, {"gog-web-on", "Turn on web access"}, {"gog-stay", "Stay signed in"},
@@ -4469,6 +4469,10 @@ void Simulation::UpdateInstalls(const std::vector<LiveInstallJob>& jobs, const s
         if (live_job.state == JobState::Downloading) {
             job.bytes_per_second = live_job.bytes_per_second;
             job.eta_seconds = live_job.eta_seconds;
+            if (job.bytes_per_second && (job.speed_history.empty() || job.speed_history.back() != *job.bytes_per_second)) {
+                job.speed_history.push_back(*job.bytes_per_second);
+                if (job.speed_history.size() > 60) job.speed_history.erase(job.speed_history.begin(), job.speed_history.begin() + (job.speed_history.size() - 60));
+            }
             job.server_name = live_job.server_name;
         }
         // An update reads "Updating · <state>"; its own steps stand for the state while they run. A DLC change reads
@@ -5498,6 +5502,13 @@ std::vector<std::string> Simulation::live_install_sheet_actions(GameId id) const
     if (game && game->content_languages.size() >= 2) actions.push_back("install-language");
     // DLC with files: the choice of which to install.
     if (game && !install_dlc(id).empty()) actions.push_back("install-dlc");
+    // Alternative download: same game owned on another store.
+    if (game) for (const auto& other : state_.games)
+        if (other.id != id && other.id.store != id.store) {
+            auto norm = [](const std::string& t){ std::string o; for (unsigned char c : t) if (std::isalnum(c)) o += char(std::tolower(c)); return o; };
+            if (!norm(game->title).empty() && norm(other.title) == norm(game->title))
+                actions.push_back("install-alternative:" + ToKey(other.id));
+        }
     actions.push_back("storage-picker");
     actions.push_back("cancel");
     return actions;
@@ -9164,14 +9175,26 @@ void Simulation::rebuild_view() {
                 const auto slot = sep == std::string::npos ? std::string() : rest.substr(sep + 1);
                 for (const auto& profile : state_.profiles)
                     if (profile.id == slot) {
+                        const bool needs_sign_in = profile.active && !profile.has_session;
                         item.title = (remove ? "Remove " : "") + profile.display_name +
-                                     (profile.active ? " (current)" : profile.has_session ? "" : " (not signed in)");
+                                     (needs_sign_in ? " (not signed in)" : profile.active ? " (current)" : profile.has_session ? "" : " (not signed in)");
                         item.subtitle = remove ? "Deletes only this saved sign-in on this PS5."
+                                               : needs_sign_in ? "Sign in to finish adding this account. Restart Playden first if you just added it."
                                                : profile.active ? "This account is already active."
                                                                 : "Switches after you restart Playden.";
-                        item.enabled = remove ? !profile.active : !profile.active;
+                        item.enabled = remove ? !profile.active : (!profile.active || needs_sign_in);
                         item.dangerous = remove;
                     }
+            }
+            if (action_key.rfind("install-alternative:", 0) == 0) {
+                const auto other_id = key_id(std::string_view(action_key).substr(20));
+                const auto* other = find_game(state_, other_id);
+                const std::string store = other_id.store == Store::kEpic ? "Epic" : other_id.store == Store::kGog ? "GOG" : other_id.store == Store::kEa ? "EA" : other_id.store == Store::kLocal ? "Imported" : "Steam";
+                item.title = "Also on " + store + " — download that version";
+                item.subtitle = other && other->family_shared ? "Shared by a Steam family member." : "Switches this sheet to the " + store + " copy.";
+            }
+            if (action_key == "mods-folder") {
+                item.subtitle = "Where to put mods for this game.";
             }
             // The Cloud saves choice: under each button, what it does.
             if (modal.saves_game.valid() && (action_key == "cloud-use-cloud" || action_key == "cloud-use-local")) {
@@ -16233,6 +16256,53 @@ void Simulation::activate() {
         if (live()) persistence_retry_requested_ = true;
         else { state_.persistence_available = true; save_profile(); }
     }
+    else if (action_name == "storage-saves") {
+        const auto id = state_.navigation.selected_game_id;
+        std::string body;
+        if (const auto* inst = find_installation(state_, id)) {
+            body += "Installed: " + format_bytes(inst->installed_bytes);
+            if (const auto* vol = find_volume(state_, inst->volume_id)) {
+                body += " on " + vol->label;
+                if (vol->capacity_known)
+                    body += "\nFree on that drive: " + format_bytes(vol->capacity_bytes - std::min(vol->capacity_bytes, vol->used_bytes));
+            }
+            body += "\n";
+        } else body += "Not installed.\n";
+        if (const auto found = state_.cloud.find(id); found != state_.cloud.end()) {
+            const auto& cloud = found->second;
+            body += "\nCloud saves: " + std::to_string(cloud.local_files) + " local file(s), " +
+                    std::to_string(cloud.remote_files) + " in cloud";
+            if (!cloud.message.empty()) body += "\n" + cloud.message;
+            body += "\nManage them in the Saves tab.";
+        } else body += "\nCloud saves: none reported for this game/store. Local saves stay in its bottle; back them up from Maintenance.";
+        body += "\n\nAchievements: Playden has no achievements backend yet, so none are shown (nothing is faked).";
+        ModalEntry sheet{"storage-saves", "Storage & saves", state_.navigation.focus_key, {"cancel"}, 0, false};
+        sheet.body = body;
+        open_modal(std::move(sheet));
+    }
+    else if (action_name == "mods-folder") {
+        const auto id = state_.navigation.selected_game_id;
+        const auto* game = find_game(state_, id);
+        std::string folder;
+        if (const auto found = state_.runtime_games.find(id); found != state_.runtime_games.end())
+            folder = found->second.game_folder;
+        ModalEntry sheet{"mods-folder", "Mods folder", state_.navigation.focus_key, {"cancel"}, 0, false};
+        sheet.body = folder.empty()
+            ? "Install and prepare the game first. Mods go in the game folder shown here, or its mods subfolder if the game uses one. Open it over FTP or the web file manager."
+            : "Put mods in this game folder (or its mods subfolder if the game uses one), then restart the game:\n\n" + folder + "\n\nOpen that path over FTP or the web file manager (port 8888) to copy mod files in. Back up files a mod replaces.";
+        (void)game;
+        open_modal(std::move(sheet));
+    }
+    else if (action_name.rfind("install-alternative:", 0) == 0) {
+        const auto id = key_id(std::string_view(action_name).substr(20));
+        if (id.valid() && find_game(state_, id)) {
+            close_modal();
+            state_.navigation.selected_game_id = id;
+            state_.navigation.detail_id = id;
+            install_volume_id_.clear(); install_language_.clear(); install_dlc_choice_.clear(); install_version_.clear();
+            open_install_sheet(id, install_sheet_actions(id));
+        }
+    }
     else if (action_name.rfind("profiles-", 0) == 0 || action_name.rfind("profile-add-", 0) == 0 ||
              action_name.rfind("profile-switch:", 0) == 0 || action_name.rfind("profile-remove:", 0) == 0) {
         // PlaydenMulti: saved accounts per store. Switching swaps the saved sign-in file and takes
@@ -16283,10 +16353,17 @@ void Simulation::activate() {
             const auto sep = rest.find(':');
             if (sep != std::string::npos) {
                 const Store store = store_of(rest.substr(0, sep));
+                const std::string slot = rest.substr(sep + 1);
+                const bool needs_sign_in = !remove && std::any_of(state_.profiles.begin(), state_.profiles.end(),
+                    [&](const LiveProfile& p){ return p.store == store && p.id == slot && p.active && !p.has_session; });
                 close_modal();
-                if (live())
+                if (needs_sign_in) {
+                    push_notice({"profiles", std::string("Sign in to ") + store_label(store), "", false,
+                                 kLiveNoticeSeconds * 2, false,
+                                 "Restart Playden if you just added this account, then use Sign in in Settings. Your other accounts stay saved."});
+                } else if (live())
                     queue_service_action(remove ? ServiceAction::RemoveProfile : ServiceAction::SwitchProfile,
-                                         store, rest.substr(sep + 1));
+                                         store, slot);
             }
         }
     }
@@ -19718,6 +19795,8 @@ std::vector<std::string> Simulation::details_context_actions() const {
     if (live() && is_installed(state_, selected) && Traits(selected.store).cloud_saves) actions.push_back("manage-saves");
     // An installed game can move to another drive; imported games have Copy or Move into Playden instead.
     if (set_up && Traits(selected.store).downloads && find_installation(state_, selected)) actions.push_back("game-move");
+    if (set_up) actions.push_back("mods-folder");
+    if (set_up) actions.push_back("storage-saves");
     if (set_up) actions.push_back("game-maintenance");
     // The fixture's own rows: a verify job in Queue and the logs screen.
     if (!live()) actions.insert(actions.end(), {"verify", "logs"});
