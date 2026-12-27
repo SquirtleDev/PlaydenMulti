@@ -89,7 +89,7 @@ struct InstallProgress {
 };
 
 struct DownloadTuning {
-  int slots = 4;
+  int slots = 8;
   int ahead_files = 256;
   std::string preferred_server;  // empty uses Steam's order
   bool fastest = false;          // race the servers at download start and keep checking (preferred_server is unused)
@@ -98,7 +98,7 @@ struct DownloadTuning {
 // The download server choice that races the servers (DownloadTuning::fastest), as preferences store it.
 inline constexpr const char* kFastestDownloadServer = "fastest";
 
-// A missing or malformed file uses defaults; valid slot counts are clamped to 1..8. "server=fastest"
+// A missing or malformed file uses defaults; valid slot counts are clamped to 1..16. "server=fastest"
 // sets `fastest`.
 DownloadTuning ReadDownloadTuning(const std::string& path);
 
@@ -117,7 +117,7 @@ struct InstallStats : CdnStats {
   std::uint64_t chunks_done = 0, chunks_skipped = 0, compressed_bytes = 0, original_bytes = 0;
   std::uint64_t files_created = 0, folders_created = 0, chunk_retries = 0, corrupt_retries = 0;
   std::uint64_t files_total = 0, download_total = 0, chunks_pending = 0, files_pending = 0, bytes_pending = 0;
-  std::uint32_t slots = 4, reuse = 1, ahead_files = 256;
+  std::uint32_t slots = 8, reuse = 1, ahead_files = 256;
   std::uint32_t peak_waiting = 0, peak_active = 0;
   std::vector<InstallServerStats> server_stats;  // first eight servers, then one "other" bucket
 };
