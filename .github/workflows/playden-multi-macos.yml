@@ -20,18 +20,9 @@ jobs:
           brew list cmake >/dev/null 2>&1 || brew install cmake
           brew list ninja >/dev/null 2>&1 || brew install ninja
           brew list pkgconf >/dev/null 2>&1 || brew install pkgconf
-          brew list sdl2-compat >/dev/null 2>&1 || brew install sdl2-compat
           brew list llvm@18 >/dev/null 2>&1 || brew install llvm@18
-          brew link --force sdl2-compat || true
-          echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig:$(brew --prefix sdl2-compat)/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
       - name: Fetch pinned deps
         run: scripts/fetch-deps.sh
-      - name: Host build
-        run: |
-          scripts/build-homebrew.sh
-          cmake --build --preset homebrew-host
-      - name: Host tests
-        run: ctest --preset homebrew-host --output-on-failure
       - name: PS5 package
         run: |
           scripts/build-lapy-helper.sh
@@ -44,3 +35,11 @@ jobs:
           name: PlaydenMulti-FAKE77031-${{ matrix.runner }}
           path: PlaydenMulti-FAKE77031.zip
           if-no-files-found: error
+      - name: Host build and tests
+        run: |
+          brew list sdl2-compat >/dev/null 2>&1 || brew install sdl2-compat
+          brew link --force sdl2-compat || true
+          export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:$(brew --prefix sdl2-compat)/lib/pkgconfig:$PKG_CONFIG_PATH"
+          scripts/build-homebrew.sh
+          cmake --build --preset homebrew-host
+          ctest --preset homebrew-host --output-on-failure
