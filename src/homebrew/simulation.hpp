@@ -427,6 +427,7 @@ struct LiveRuntimeGame {
     std::string recipe_version;
     std::string recipe_fallback;
     std::string recipe_switch_failure;
+    std::string game_folder;  // installed game files folder (mods go here / in its mods subfolder)
 };
 // Live: a community recipe the chooser offers for a game (community::RecipeSummary, projected).
 struct CommunityRecipeOffer {
@@ -1060,6 +1061,7 @@ struct Job {
     std::string title;
     std::string stage_text;
     std::string state_text;
+    std::vector<std::uint64_t> speed_history;  // recent download rates for the Queue graph
 };
 
 // The size to show for a game that isn't installed: what its running install was asked with, else the sheet's defaults.
