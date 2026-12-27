@@ -379,6 +379,7 @@ const char* ProfileStoreLabel(Store store) {
 void Controller::RefreshProfiles() {
   if (profile_root_.empty()) return;
   profiles::ProfileStore store(profile_root_);
+  for (const Store which : {Store::kSteam, Store::kEpic, Store::kGog}) store.ReconcileActive(ProfileStoreOf(which));
   bool changed = profiles_dirty_;
   for (const Store which : {Store::kSteam, Store::kEpic, Store::kGog}) {
     const auto& account = model_.state().account(which);
@@ -441,7 +442,7 @@ void Controller::HandleProfileAction(const ServiceRequest& request) {
   profiles_dirty_ = true;
   RefreshProfiles();
   if (ok && request.action != ServiceAction::RemoveProfile)
-    model_.ProfileNotice(message, "Restart Playden to finish. Your other accounts stay saved.", false);
+    model_.ProfileNotice(message, request.action == ServiceAction::AddProfile ? "Restart Playden, then sign in to finish adding this account. Your current account stays saved." : "Restart Playden to finish. Your other accounts stay saved.", false);
   else if (ok)
     model_.ProfileNotice(message, "That saved sign-in was removed from this PS5.", false);
   else
@@ -1921,7 +1922,7 @@ void Controller::TickRuntime() {
                                   : std::string{});
   std::vector<LiveRuntimeGame> games;
   for (const auto& [id, root] : game_roots_) {
-    LiveRuntimeGame game; game.game_id = id;
+    LiveRuntimeGame game; game.game_id = id; game.game_folder = root;
     // The Steam app ID its Steamworks emulator was given, for Game settings' "Steam app ID".
     if (const auto steam_app = snapshot.steamworks_apps.find(NumberIn(snapshot, id)); steam_app != snapshot.steamworks_apps.end()) {
       game.steam_app_id = steam_app->second.app_id;
