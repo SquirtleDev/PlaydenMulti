@@ -40,6 +40,7 @@
 #include <charconv>
 #include <cmath>
 #include <cctype>
+#include <set>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -2111,6 +2112,23 @@ class Render::Impl
             taken += corner_badge(rect, "Demo", taken);
         if (game.family_shared && !(game.demo && status_badge))
             taken += corner_badge(rect, "Family", taken);
+        // PlaydenMulti: when the same game is owned on more than one store, badge every
+        // store at the top (Epic/Steam/GOG/EA), beside Family. Single-store games unchanged.
+        if (current_state_ != nullptr && !status_badge) {
+            auto norm = [](const std::string& t){ std::string o; for (unsigned char c : t) if (std::isalnum(c)) o += char(std::tolower(c)); return o; };
+            const std::string key = norm(game.title);
+            if (!key.empty()) {
+                std::set<Store> stores;
+                for (const auto& other : current_state_->games)
+                    if (norm(other.title) == key) stores.insert(other.id.store);
+                if (stores.size() > 1) {
+                    // Right-to-left drawing: EA, GOG, Epic, Steam ends leftmost in that order reversed.
+                    const std::pair<Store, const char*> order[] = {{Store::kEa, "EA"}, {Store::kGog, "GOG"}, {Store::kEpic, "Epic"}, {Store::kSteam, "Steam"}};
+                    for (const auto& [store, label] : order)
+                        if (stores.contains(store)) taken += corner_badge(rect, label, taken);
+                }
+            }
+        }
         return taken;
     }
 
@@ -2527,6 +2545,21 @@ class Render::Impl
                     bar.set_bounds({text_x, top + 60.0F, right - text_x, 8.0F});
                     bar.set_value(std::clamp(progress, 0.0F, 1.0F), true);
                     bar.draw(canvas);
+                    // Download speed graph (PlaydenMulti): last ~60 rate samples, top-right of card.
+                    if (job->state == JobState::Downloading && job->speed_history.size() >= 2) {
+                        const float gw = 220.0F, gh = 26.0F, gx = right - gw, gy = top + 70.0F;
+                        std::uint64_t peak = 1;
+                        for (auto v : job->speed_history) peak = std::max(peak, v);
+                        scene_.rounded_rect({gx, gy, gw, gh}, 4.0F, kText.with_alpha(0.06F));
+                        const std::size_t n = job->speed_history.size();
+                        for (std::size_t i = 1; i < n; ++i) {
+                            const float x1 = gx + gw * float(i - 1) / float(n - 1);
+                            const float x2 = gx + gw * float(i) / float(n - 1);
+                            const float y1 = gy + gh - 3.0F - (gh - 6.0F) * float(job->speed_history[i - 1]) / float(peak);
+                            const float y2 = gy + gh - 3.0F - (gh - 6.0F) * float(job->speed_history[i]) / float(peak);
+                            scene_.line(x1, y1, x2, y2, 2.0F, kAccent);
+                        }
+                    }
                     if (job->state == JobState::Downloading && job->checking_licenses)
                     {
                         // Large accounts take a minute here, before Steam gives the download size (issue #47).
