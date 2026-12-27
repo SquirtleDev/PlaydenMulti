@@ -1,0 +1,46 @@
+name: PlaydenMulti macOS 15 fallback
+on: [workflow_dispatch]
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {submodules: recursive, fetch-depth: 0}
+      - name: Profile store host test
+        run: |
+          clang++ -std=c++17 -I src tests/profile_store_test.cpp src/stores/profile_store.cpp -o /tmp/profile_store_test
+          /tmp/profile_store_test
+      - name: Install build deps
+        run: |
+          brew list cmake >/dev/null 2>&1 || brew install cmake
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          brew list pkgconf >/dev/null 2>&1 || brew install pkgconf
+          brew list llvm@18 >/dev/null 2>&1 || brew install llvm@18
+          echo "LLVM_CONFIG=$(brew --prefix llvm@18)/bin/llvm-config" >> "$GITHUB_ENV"
+      - name: Fetch pinned deps
+        run: scripts/fetch-deps.sh
+      - name: PS5 package
+        run: |
+          scripts/build-lapy-helper.sh
+          PLAYDEN_DEV_BUILD=OFF scripts/build-homebrew-ps5.sh
+          ls -la build/homebrew-ps5/dist/FAKE77031
+          ditto -c -k --sequesterRsrc --keepParent build/homebrew-ps5/dist/FAKE77031 PlaydenMulti-FAKE77031.zip
+          shasum -a 256 PlaydenMulti-FAKE77031.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PlaydenMulti-FAKE77031-${{ matrix.runner }}
+          path: PlaydenMulti-FAKE77031.zip
+          if-no-files-found: error
+      - name: Host build and tests
+        run: |
+          brew list sdl2-compat >/dev/null 2>&1 || brew install sdl2-compat
+          brew link --force sdl2-compat || true
+          export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:$(brew --prefix sdl2-compat)/lib/pkgconfig:$PKG_CONFIG_PATH"
+          scripts/build-homebrew.sh
+          cmake --build --preset homebrew-host
+          ctest --preset homebrew-host --output-on-failure
