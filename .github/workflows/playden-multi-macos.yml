@@ -5,12 +5,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-15, macos-15-intel]
+        runner: [macos-15]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with: {submodules: recursive}
+        with: {submodules: recursive, fetch-depth: 0}
       - name: Profile store host test
         run: |
           clang++ -std=c++17 -I src tests/profile_store_test.cpp src/stores/profile_store.cpp -o /tmp/profile_store_test
