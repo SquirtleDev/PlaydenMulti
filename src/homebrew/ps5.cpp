@@ -542,7 +542,7 @@ int main() {
             const auto file = root + "/dev/download-tuning.txt";
             if (::access(file.c_str(), F_OK) == 0) return playden::steam::ReadDownloadTuning(file);
             playden::steam::DownloadTuning tuning;
-            if (downloads_slow_network.load()) tuning.slots = 8;
+            if (downloads_slow_network.load()) tuning.slots = 16;
             {
                 std::lock_guard lock(download_server_mutex);
                 tuning.fastest = download_server == playden::steam::kFastestDownloadServer;
