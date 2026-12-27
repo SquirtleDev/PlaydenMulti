@@ -1311,7 +1311,7 @@ struct State {
     bool nightly_updates = false;  // with beta_updates: the Nightly track (Preferences::nightly_updates)
     // The language games are downloaded in, as Steam names its depot languages ("german").
     std::string content_language{playden::steam::kDefaultContentLanguage};
-    bool downloads_slow_network = false;  // 8 download pieces at a time instead of 4 (Settings › Downloads)
+    bool downloads_slow_network = false;  // 16 download pieces at a time instead of 8 (Settings › Downloads)
     // Empty: Steam default (Steam's order); kFastestDownloadServer: Fastest (raced at each download); otherwise
     // the chosen provider's stable identifier.
     std::string download_server;
