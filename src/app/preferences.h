@@ -32,8 +32,8 @@ struct Preferences {
   bool cloud_saves_auto = false;
   // The sign-in screen opens on the account name and password form: the last sign-in used it.
   bool steam_sign_in_password = false;
-  // Downloads for slow networks: 8 pieces at a time instead of 4. Far from a fast Steam server each piece waits
-  // long for its answer, and more of them in flight make up for it (#29); on a fast connection 4 is quicker.
+  // Downloads for slow networks: 16 pieces at a time instead of 8. Far from a fast Steam server each piece waits
+  // long for its answer, and more of them in flight make up for it (#29); on a fast connection 8 is quicker.
   bool downloads_slow_network = false;
   // "Stay signed in" on the sign-in screen. Off, Steam's sign-in token stays in memory only and is never
   // saved on the PS5, so every Playden start asks for a sign-in. On (the default) keeps it in session.v1.
