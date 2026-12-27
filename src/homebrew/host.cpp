@@ -718,7 +718,7 @@ int main(int argc, char** argv) {
             if (std::filesystem::exists(file, error))
                 return playden::steam::ReadDownloadTuning(file.string());
             playden::steam::DownloadTuning tuning;
-            if (download_tuning_state.downloads_slow_network.load()) tuning.slots = 8;
+            if (download_tuning_state.downloads_slow_network.load()) tuning.slots = 16;
             {
                 std::lock_guard lock(download_tuning_state.mutex);
                 tuning.fastest = download_tuning_state.download_server == playden::steam::kFastestDownloadServer;
