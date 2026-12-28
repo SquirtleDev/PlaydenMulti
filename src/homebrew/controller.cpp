@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <utility>
 
 namespace playden::homebrew {
@@ -392,7 +393,7 @@ void Controller::RefreshProfiles() {
                            account.display_name.empty() ? "Account" : account.display_name, &error);
       const auto active = store.ActiveId(ProfileStoreOf(which));
       std::uint64_t account_key = 0;
-      if (which == Store::kSteam) { try { account_key = std::stoull(account.id); } catch (...) {} }
+      if (which == Store::kSteam) account_key = std::strtoull(account.id.c_str(), nullptr, 10);
       else if (auto* other = FindOtherAccount(which)) account_key = other->account_key;
       bool key_missing = false;
       for (const auto& slot : store.List(ProfileStoreOf(which)))

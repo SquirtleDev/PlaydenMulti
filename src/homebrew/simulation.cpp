@@ -9332,7 +9332,7 @@ void Simulation::rebuild_view() {
                     if (const auto* job = find_job(state_, action_key.substr(action_key.find('-', 4) + 1)); job && job->move)
                         item.title = label;
             if (modal.id == "download-cap" && action_key.rfind("download-cap-", 0) == 0) {
-                const int mbps = std::stoi(action_key.substr(13));
+                const int mbps = std::atoi(action_key.c_str() + 13);
                 item.title = mbps == 0 ? "Unlimited" : std::to_string(mbps) + " MB/s";
                 item.subtitle = mbps == 0 ? "Full speed." : "Downloads stay near this speed.";
                 item.selected = state_.download_cap_mbps == mbps;
@@ -16187,7 +16187,7 @@ void Simulation::activate() {
                      "download-cap-2", "download-cap-1", "cancel"}, 0, false});
     }
     else if (action_name.rfind("download-cap-", 0) == 0) {
-        state_.download_cap_mbps = std::stoi(action_name.substr(13));
+        state_.download_cap_mbps = std::atoi(action_name.c_str() + 13);
         close_modal();
         state_.navigation.focus_key = "settings-download-cap";
         save_profile();

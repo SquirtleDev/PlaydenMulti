@@ -2,6 +2,7 @@
 #include "stores/profile_store.h"
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -19,7 +20,7 @@ static bool WriteAtomic(const std::string&p,const std::string&data){size_t slash
 struct Entry{Store store;std::string id,name;std::uint64_t account_key=0;};
 static bool ParseStore(const std::string&v,Store*s){if(v=="steam")*s=Store::kSteam;else if(v=="epic")*s=Store::kEpic;else if(v=="gog")*s=Store::kGog;else return false;return true;}
 // index.v1 lines: slot<TAB>store<TAB>id<TAB>name[<TAB>account_key] ; active<TAB>store<TAB>id (account_key additive: old lines parse as 0)
-static void LoadIndex(const std::string&root,std::vector<Entry>*e,std::string active[3]){std::string data;if(!ReadFile(root+"/profiles/index.v1",&data))return;size_t pos=0;while(pos<data.size()){size_t nl=data.find('\n',pos);std::string line=data.substr(pos,nl==std::string::npos?std::string::npos:nl-pos);pos=nl==std::string::npos?data.size():nl+1;std::vector<std::string>f;size_t p=0;while(true){size_t t=line.find('\t',p);f.push_back(line.substr(p,t==std::string::npos?std::string::npos:t-p));if(t==std::string::npos)break;p=t+1;}Store s;if(f.size()>=4&&f[0]=="slot"&&ParseStore(f[1],&s)&&ValidId(f[2])){std::uint64_t k=0;if(f.size()>=5){try{k=std::stoull(f[4]);}catch(...){k=0;}}e->push_back({s,f[2],Clean(f[3]),k});}else if(f.size()>=3&&f[0]=="active"&&ParseStore(f[1],&s)&&ValidId(f[2]))active[(int)s]=f[2];}}
+static void LoadIndex(const std::string&root,std::vector<Entry>*e,std::string active[3]){std::string data;if(!ReadFile(root+"/profiles/index.v1",&data))return;size_t pos=0;while(pos<data.size()){size_t nl=data.find('\n',pos);std::string line=data.substr(pos,nl==std::string::npos?std::string::npos:nl-pos);pos=nl==std::string::npos?data.size():nl+1;std::vector<std::string>f;size_t p=0;while(true){size_t t=line.find('\t',p);f.push_back(line.substr(p,t==std::string::npos?std::string::npos:t-p));if(t==std::string::npos)break;p=t+1;}Store s;if(f.size()>=4&&f[0]=="slot"&&ParseStore(f[1],&s)&&ValidId(f[2])){std::uint64_t k=0;if(f.size()>=5)k=std::strtoull(f[4].c_str(),nullptr,10);e->push_back({s,f[2],Clean(f[3]),k});}else if(f.size()>=3&&f[0]=="active"&&ParseStore(f[1],&s)&&ValidId(f[2]))active[(int)s]=f[2];}}
 static bool SaveIndex(const std::string&root,const std::vector<Entry>&e,const std::string active[3]){std::string out;for(auto&x:e){out+="slot\t"+std::string(StoreName(x.store))+"\t"+x.id+"\t"+Clean(x.name);if(x.account_key)out+="\t"+std::to_string(x.account_key);out+="\n";}for(int i=0;i<3;i++)if(!active[i].empty())out+="active\t"+std::string(StoreName((Store)i))+"\t"+active[i]+"\n";if(out.empty())out="empty\n";return WriteAtomic(root+"/profiles/index.v1",out);}
 static bool Fail(std::string*e,const char*m){if(e)*e=m;return false;}
 bool ProfileStore::EnsureMigrated(Store store,const std::string&name,std::string*error){std::vector<Entry>e;std::string a[3];LoadIndex(root_,&e,a);for(auto&x:e)if(x.store==store)return true;std::string data;if(!ReadFile(root_+"/"+ActiveRel(store),&data))return true; // signed out: nothing to preserve

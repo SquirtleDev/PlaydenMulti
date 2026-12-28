@@ -4,6 +4,7 @@
 #include "steam/backend/content_language.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -115,7 +116,7 @@ bool ParseKeyed(const std::string& serialized, int version, Preferences* prefere
   if (version >= 16 && !ParseFlag(values[20], &parsed.steam_online_notice)) return false;
   if (version >= 17 && !ParseFlag(values[21], &parsed.nightly_updates)) return false;
   if (version >= 18) {
-    try { parsed.download_cap_mbps = std::stoi(values[22]); } catch (...) { return false; }
+    parsed.download_cap_mbps = static_cast<int>(std::strtol(values[22].c_str(), nullptr, 10));
     if (parsed.download_cap_mbps < 0 || parsed.download_cap_mbps > 1000) return false;
     if (!ParseFlag(values[23], &parsed.pause_downloads_while_playing)) return false;
   }
