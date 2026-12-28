@@ -6320,6 +6320,49 @@ void live_browse_focus_survives_background_updates() {
           "the approved sign-in closes the code keyboard on its way Home");
 }
 
+// Merged all-accounts library: active account has ONE game; three other saved accounts
+// (Steam/Epic/GOG) contribute their full cached libraries with owner labels, an overlap
+// aggregates, the active refresh keeps merged games, and pruning a removed owner drops
+// only that owner's games.
+void merged_all_accounts_library() {
+    auto model = make_live();
+    model.UpdateAccount({AuthState::SignedIn, "76561198000000001", "Newest", {}, {}, false});
+    check(model.UpdateLibrary({{game(SteamId(10), "Active Game")}, false, {}, false, true, 100}),
+          "active library loads");
+    auto overlap = game(SteamId(10), "Active Game");
+    overlap.playtime_minutes = 500;
+    model.MergeCachedLibrary(playden::Store::kSteam,
+        {game(SteamId(20), "B One"), game(SteamId(21), "B Two"), game(SteamId(22), "B Three"), overlap},
+        "profile-1", "MainSteam");
+    model.MergeCachedLibrary(playden::Store::kEpic,
+        {game(playden::GameId::Epic("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "Epic One"), game(playden::GameId::Epic("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), "Epic Two")},
+        "profile-1", "EpicMain");
+    model.MergeCachedLibrary(playden::Store::kGog,
+        {game(playden::GameId::Gog(111), "Gog One"), game(playden::GameId::Gog(222), "Gog Two")},
+        "profile-2", "GogMain");
+    check(model.state().games.size() == 8, "all accounts merged: 1 active + 3 steam + 2 epic + 2 gog");
+    const auto* b = find_game(model, SteamId(21));
+    check(b && !b->owned_by_active && b->owner_name == "MainSteam" && b->owner_slot == "profile-1",
+          "non-active steam game carries owner badge fields");
+    const auto* e = find_game(model, playden::GameId::Epic("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    check(e && e->owner_name == "EpicMain", "epic game carries owner");
+    const auto* g = find_game(model, playden::GameId::Gog(222));
+    check(g && g->owner_name == "GogMain", "gog game carries owner");
+    const auto* active = find_game(model, SteamId(10));
+    check(active && active->playtime_minutes == 500, "overlap aggregates playtime from other account");
+    // Active refresh (start/switch) must not drop merged games.
+    check(model.UpdateLibrary({{game(SteamId(10), "Active Game")}, false, {}, false, true, 200}),
+          "active refresh loads");
+    check(model.state().games.size() == 8, "merged games survive active refresh");
+    check(find_game(model, SteamId(10))->owned_by_active, "active game marked owned by active");
+    // Prune: GogMain removed -> only its games leave.
+    model.PruneMergedLibrary({{playden::Store::kSteam, "profile-1"}, {playden::Store::kEpic, "profile-1"}});
+    check(find_game(model, playden::GameId::Gog(111)) == nullptr, "removed owner games pruned");
+    check(find_game(model, SteamId(20)) != nullptr && find_game(model, playden::GameId::Epic("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) != nullptr,
+          "remaining owners kept after prune");
+    check(find_game(model, SteamId(10)) != nullptr, "active game untouched by prune");
+}
+
 int main() {
     live_play_history();
     live_home_lands_on_last_played();
@@ -6406,6 +6449,7 @@ int main() {
     live_setup_from_an_earlier_kit_offers_recreate();
     live_queue_lists_uninstalls();
     live_details_prepare_next();
+    merged_all_accounts_library();
     std::cout << "homebrew_library_model_test passed\n";
     return 0;
 }
