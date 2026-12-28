@@ -57,6 +57,7 @@ struct ServiceRequest {
     ServiceAction action = ServiceAction::BeginQr;
     Store store = Store::kSteam;
     std::string profile_id;  // SwitchProfile / RemoveProfile: the slot id (never a token)
+    std::string pending_game;  // SwitchProfile from a merged-library game: its key, opened after restart
 };
 // PlaydenMulti: one saved account slot for a store. Names/ids only; no credential reaches the UI.
 struct LiveProfile {
@@ -65,6 +66,7 @@ struct LiveProfile {
     std::string display_name;
     bool active = false;
     bool has_session = false;
+    std::uint64_t account_key = 0;  // library-cache key for merged library (not a credential)
 };
 inline bool operator==(const ServiceRequest& request, ServiceAction action) { return request.action == action; }
 inline bool operator!=(const ServiceRequest& request, ServiceAction action) { return request.action != action; }
@@ -955,6 +957,11 @@ struct Game {
     bool family_shared = false;  // shared by a Steam family member; the tile says "Family"
     bool art_pending = false;
     bool art_failed = false;
+    // Merged all-accounts library: which saved account owns this copy. owned_by_active=false
+    // means it came from a non-active account's cached library; Play/Install switches first.
+    bool owned_by_active = true;
+    std::string owner_name;
+    std::string owner_slot;
 };
 
 // What a game that isn't installed takes with the install sheet's defaults: Steam's figures count the owned DLC, so
@@ -1314,6 +1321,8 @@ struct State {
     // The language games are downloaded in, as Steam names its depot languages ("german").
     std::string content_language{playden::steam::kDefaultContentLanguage};
     bool downloads_slow_network = false;  // 16 download pieces at a time instead of 8 (Settings › Downloads)
+    int download_cap_mbps = 0;  // PlaydenMulti bandwidth cap MB/s, 0 = unlimited
+    bool pause_downloads_while_playing = false;
     // Empty: Steam default (Steam's order); kFastestDownloadServer: Fastest (raced at each download); otherwise
     // the chosen provider's stable identifier.
     std::string download_server;
@@ -1473,6 +1482,11 @@ public:
     // The PS5 system keyboard's accepted text replaces the open editor's value and commits it, as Done does.
     void SubmitEditorText(std::string utf8);
     void SetProfiles(std::vector<LiveProfile> profiles) { state_.profiles = std::move(profiles); }
+    // Merged library: a non-active account's cached games join the grid (owner-labeled).
+    void MergeCachedLibrary(Store store, std::vector<playden::GameSummary> games,
+                            std::string owner_slot, std::string owner_name);
+    // After a switch+restart: open the pending merged game (Play if installed, else Install sheet).
+    bool OpenPendingGame(const std::string& game_key);
     void ProfileNotice(const std::string& message, const std::string& detail, bool failure);
     void SetSystemKeyboardOpen(bool open) { state_.editor.system_keyboard = open && state_.editor.active; }
     // The PS5 offers every field to its system keyboard: fields open with Playden's keyboard hidden
@@ -2372,6 +2386,7 @@ private:
     std::set<Store> catalog_sources_;  // stores whose library arrived at least once
     std::map<Store, std::uint64_t> library_revisions_;  // LibraryRevision
     playden::PlayHistory play_history_;  // live: SetPlayHistory's, applied to each library load
+    std::map<GameId, Game> merged_cache_;  // non-active accounts' cached games, re-merged on each store update
     // The sign-in screen shows because Steam's saved sign-in failed to restore, not for a sign-in the player started.
     bool restore_failed_sign_in_ = false;
     std::set<Store> loading_sources_;  // stores whose library is loading now
@@ -2878,7 +2893,7 @@ private:
     [[nodiscard]] playden::runtime::KitCapabilities kit_for(GameId id) const;
     void start_logs();
     void finish_logs();
-    void queue_service_action(ServiceAction action, Store store = Store::kSteam, std::string profile_id = {});
+    void queue_service_action(ServiceAction action, Store store = Store::kSteam, std::string profile_id = {}, std::string pending_game = {});
     // Another store has a signed-in account or games: then Playden opens on Home without Steam.
     [[nodiscard]] bool beyond_steam() const;
     // Another store's account (GOG) is signed in or offline.

@@ -77,6 +77,9 @@ struct Preferences {
   // files). Settings › Accounts › Steam sign-in notice.
   bool steam_online_notice = true;
   bool nightly_updates = false;  // see beta_updates
+  // PlaydenMulti: download bandwidth cap in MB/s, 0 = unlimited (version 18, written only when set).
+  int download_cap_mbps = 0;
+  bool pause_downloads_while_playing = false;  // version 18, written only when set
 };
 
 enum class PreferencesLoadStatus {

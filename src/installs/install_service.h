@@ -339,6 +339,9 @@ class InstallService {
   // Pause and Cancel do nothing to an update that is putting its files in place. Cancel of an update
   // deletes only its downloads; the game stays as it was.
   void Pause(GameId id);
+  // PlaydenMulti: hold the whole queue (pause-while-playing). Active job returns to
+  // kQueued (not kPaused) so it auto-resumes; journal/registry state is a normal stop.
+  void SetDownloadsHeld(bool held);
   void Resume(GameId id);
   // Moves the download to the front of the queue and starts it. A download that was running stops
   // and stays queued right behind it, so it carries on by itself afterwards.
@@ -481,6 +484,7 @@ class InstallService {
   std::vector<RemovalFailure> removal_failures_;
   std::optional<GameId> active_;
   std::atomic<bool> active_cancel_{false};
+  bool downloads_held_ = false;  // guarded by mutex_
   std::uint64_t revision_ = 0;
   bool stopping_ = false;
   std::string scan_summary_;  // what Scan found in the registry, for SetLog

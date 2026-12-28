@@ -1,4 +1,5 @@
 // Playden - macOS SDL/OpenGL host for the direct homebrew UI candidate.
+#include "stores/rate_limiter.h"
 // Copyright (C) 2026 Leo Lobato
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -656,6 +657,7 @@ int main(int argc, char** argv) {
             if (steam_cm_options.friends && saved.steam_invisible)
                 playden::steam::SetCmPersonaState(*steam_cm, playden::steam::cm::kPersonaStateInvisible);
             download_tuning_state.downloads_slow_network.store(saved.downloads_slow_network);
+            playden::stores::SetDownloadCapMBps(saved.download_cap_mbps);
             {
                 std::lock_guard lock(download_tuning_state.mutex);
                 download_tuning_state.download_server = saved.download_server;
@@ -1156,6 +1158,7 @@ int main(int argc, char** argv) {
         // Until the UI has the saved settings, its defaults would replace them.
         if (simulation.PreferencesLoaded()) {
             download_tuning_state.downloads_slow_network.store(simulation.state().downloads_slow_network);
+            playden::stores::SetDownloadCapMBps(simulation.state().download_cap_mbps);
             {
                 std::lock_guard lock(download_tuning_state.mutex);
                 download_tuning_state.download_server = simulation.state().download_server;

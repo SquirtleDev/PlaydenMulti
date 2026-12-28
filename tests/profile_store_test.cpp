@@ -36,4 +36,9 @@ int main(){auto root=fs::canonical(fs::temp_directory_path())/"playden-profile-t
  auto rec=ps.AddEmpty(Store::kGog,&err);assert(ps.SwitchTo(Store::kGog,rec,&err));assert(!fs::exists(root/"gog/session"));
  Write(root/"gog/session","gog-A");ps.ReconcileActive(Store::kGog);assert(!fs::exists(root/"gog/session"));
  Write(root/"gog/session","gog-NEW");ps.ReconcileActive(Store::kGog);assert(Read(root/"gog/session")=="gog-NEW");
+ // account_key round-trips through index (merged library), old lines parse as 0
+ assert(ps.SwitchTo(Store::kSteam,"profile-1",&err));Write(root/"session.v1","steam-A");
+ assert(ps.SnapshotActive(Store::kSteam,"profile-1","Main",&err,76561198000000000ULL));
+ bool key_ok=false;for(auto&slot:ps.List(Store::kSteam))if(slot.id=="profile-1")key_ok=slot.account_key==76561198000000000ULL;
+ assert(key_ok);
  std::printf("profile_store ok\n");return 0;}

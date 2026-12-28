@@ -11,6 +11,7 @@
 
 #include "installs/install_service.h"
 #include "steam/backend/http_client.h"
+#include "stores/rate_limiter.h"
 
 #include <atomic>
 #include <cstdint>
@@ -94,6 +95,7 @@ inline HttpTransport TracedTransport(HttpTransport inner, std::shared_ptr<Networ
   return [inner = std::move(inner), trace = std::move(trace), options = std::move(options)](
              const steam::HttpRequest& request, const std::atomic<bool>& cancel) {
     auto response = inner(request, cancel);
+    if (response.ok() && !response.body.empty()) ChargeDownloadBytes(response.body.size(), cancel);
     if (options.is_chunk && response.ok() && response.status_code == 200 && options.is_chunk(request))
       trace->progressed.fetch_add(1);
     trace->Note(response, options.with_address, options.any_error_status);

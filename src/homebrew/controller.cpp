@@ -9,6 +9,7 @@
 #include "steam/backend/workshop_listing_service.h"
 #include "steam/install_volumes.h"
 #include "steam/secret.h"
+#include "library/cache.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -390,9 +391,15 @@ void Controller::RefreshProfiles() {
       store.EnsureMigrated(ProfileStoreOf(which),
                            account.display_name.empty() ? "Account" : account.display_name, &error);
       const auto active = store.ActiveId(ProfileStoreOf(which));
-      if (!active.empty() && profile_snapshot_names_[which] != account.display_name) {
+      std::uint64_t account_key = 0;
+      if (which == Store::kSteam) { try { account_key = std::stoull(account.id); } catch (...) {} }
+      else if (auto* other = FindOtherAccount(which)) account_key = other->account_key;
+      bool key_missing = false;
+      for (const auto& slot : store.List(ProfileStoreOf(which)))
+        if (slot.id == active && slot.account_key == 0 && account_key != 0) key_missing = true;
+      if (!active.empty() && (profile_snapshot_names_[which] != account.display_name || key_missing)) {
         if (store.SnapshotActive(ProfileStoreOf(which), active,
-                                 account.display_name.empty() ? "Account" : account.display_name, &error))
+                                 account.display_name.empty() ? "Account" : account.display_name, &error, account_key))
           profile_snapshot_names_[which] = account.display_name;
         changed = true;
       }
@@ -403,8 +410,22 @@ void Controller::RefreshProfiles() {
   std::vector<LiveProfile> out;
   for (const Store which : {Store::kSteam, Store::kEpic, Store::kGog})
     for (const auto& slot : store.List(ProfileStoreOf(which)))
-      out.push_back({which, slot.id, slot.display_name, slot.active, slot.has_session});
-  model_.SetProfiles(std::move(out));
+      out.push_back({which, slot.id, slot.display_name, slot.active, slot.has_session, slot.account_key});
+  model_.SetProfiles(out);
+  // Merged all-accounts library: non-active accounts' cached libraries join the grid.
+  // Their snapshots froze at their last active session; no token is used in background.
+  {
+    Storage storage(profile_root_);
+    for (const auto& profile : out) {
+      if (profile.active || profile.account_key == 0) continue;
+      const char* prefix = profile.store == Store::kEpic ? "library-epic-"
+                           : profile.store == Store::kGog ? "library-gog-" : "library-";
+      LibraryCache cache(storage, prefix);
+      auto snapshot = cache.Load(profile.account_key);
+      if (snapshot.ok() && !snapshot.value().games.empty())
+        model_.MergeCachedLibrary(profile.store, std::move(snapshot.value().games), profile.id, profile.display_name);
+    }
+  }
 }
 void Controller::HandleProfileAction(const ServiceRequest& request) {
   const auto& state = model_.state();
@@ -439,6 +460,13 @@ void Controller::HandleProfileAction(const ServiceRequest& request) {
     ok = store.Remove(which, request.profile_id, &error);
     message = std::string("Remove ") + ProfileStoreLabel(request.store) + " account";
   }
+  if (ok && request.action == ServiceAction::SwitchProfile && !request.pending_game.empty()) {
+    if (FILE* pending = std::fopen((profile_root_ + "/profiles/pending.v1").c_str(), "w")) {
+      std::fprintf(pending, "%s\t%s\t%s\n", ProfileStoreLabel(request.store), request.profile_id.c_str(),
+                   request.pending_game.c_str());
+      std::fclose(pending);
+    }
+  }
   profiles_dirty_ = true;
   RefreshProfiles();
   if (ok && request.action != ServiceAction::RemoveProfile)
@@ -450,6 +478,42 @@ void Controller::HandleProfileAction(const ServiceRequest& request) {
 }
 void Controller::Tick() {
   RefreshProfiles();
+  if (installs_) {
+    const auto session = model_.state().session;
+    const bool playing = session == SessionState::Launching || session == SessionState::Running ||
+                         session == SessionState::Preparing;
+    installs_->SetDownloadsHeld(model_.state().pause_downloads_while_playing && playing);
+  }
+  // Merged-library pending intent: after switch+restart, open the game once its owner is
+  // the active signed-in account and the game is in the library. Cleared either way once
+  // the owner is active; kept while a different account is active (restart not done yet).
+  if (!profile_root_.empty()) {
+    std::string label, slot, game_key;
+    char pending_line[512] = {};
+    FILE* pending_in = std::fopen((profile_root_ + "/profiles/pending.v1").c_str(), "r");
+    const bool pending_read = pending_in && std::fgets(pending_line, sizeof pending_line, pending_in);
+    if (pending_in) std::fclose(pending_in);
+    if (pending_read) {
+      std::string line(pending_line);
+      const auto t1 = line.find('\t'), t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
+      if (t1 != std::string::npos && t2 != std::string::npos) {
+        label = line.substr(0, t1); slot = line.substr(t1 + 1, t2 - t1 - 1); game_key = line.substr(t2 + 1);
+        while (!game_key.empty() && (game_key.back() == '\n' || game_key.back() == '\r')) game_key.pop_back();
+      }
+    }
+    if (!slot.empty() && !game_key.empty()) {
+      if (!game_key.empty() && game_key.back() == '\r') game_key.pop_back();
+      bool owner_active = false, owner_signed_in = false;
+      for (const auto& profile : model_.state().profiles)
+        if (profile.id == slot && profile.active) {
+          owner_active = true;
+          const auto auth = model_.state().account(profile.store).authentication;
+          owner_signed_in = auth == AuthState::SignedIn || auth == AuthState::Offline;
+        }
+      if (owner_active && owner_signed_in && model_.OpenPendingGame(game_key))
+        std::remove((profile_root_ + "/profiles/pending.v1").c_str());
+    }
+  }
   if (!service_) return;
   model_.SetWallClock(std::chrono::duration_cast<std::chrono::seconds>(
       std::chrono::system_clock::now().time_since_epoch()).count());

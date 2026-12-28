@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <cstdint>
 #include <string>
 #include <vector>
 namespace playden::profiles {
 enum class Store { kSteam, kEpic, kGog };
-struct Slot { std::string id; std::string display_name; bool active=false; bool has_session=false; };
+struct Slot { std::string id; std::string display_name; bool active=false; bool has_session=false; std::uint64_t account_key=0; };
 // Additive multi-account slots under <user_root>/profiles/. Active session files stay at
 // upstream paths. Migration copies, never moves. No token export/share API exists.
 class ProfileStore {
@@ -14,7 +15,7 @@ class ProfileStore {
   std::vector<Slot> List(Store store) const;
   std::string ActiveId(Store store) const;
   std::string AddEmpty(Store store, std::string* error);
-  bool SnapshotActive(Store store, const std::string& slot_id, const std::string& display_name, std::string* error);
+  bool SnapshotActive(Store store, const std::string& slot_id, const std::string& display_name, std::string* error, std::uint64_t account_key=0);
   bool SwitchTo(Store store, const std::string& slot_id, std::string* error);
   bool Remove(Store store, const std::string& slot_id, std::string* error);
   // Startup: active slot empty but active file is a stale copy of another slot (pre-restart

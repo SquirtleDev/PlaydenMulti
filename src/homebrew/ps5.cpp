@@ -1,4 +1,5 @@
 // ps5.cpp - Direct Hui comparison lifecycle and controller adapter.
+#include "stores/rate_limiter.h"
 // Copyright (c) 2026 Playden contributors
 // SPDX-License-Identifier: MIT
 #include "homebrew/render.hpp"
@@ -494,6 +495,7 @@ int main() {
             if (steam_cm_options.friends && saved.steam_invisible)
                 playden::steam::SetCmPersonaState(*steam_cm, playden::steam::cm::kPersonaStateInvisible);
             downloads_slow_network.store(saved.downloads_slow_network);
+            playden::stores::SetDownloadCapMBps(saved.download_cap_mbps);
             {
                 std::lock_guard lock(download_server_mutex);
                 download_server = saved.download_server;
@@ -1831,6 +1833,7 @@ int main() {
             // Until the UI has the saved settings, its defaults would replace them.
             if (simulation.PreferencesLoaded()) {
                 downloads_slow_network.store(simulation.state().downloads_slow_network);
+                playden::stores::SetDownloadCapMBps(simulation.state().download_cap_mbps);
                 {
                     std::lock_guard lock(download_server_mutex);
                     download_server = simulation.state().download_server;

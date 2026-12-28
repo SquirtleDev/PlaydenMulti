@@ -1082,6 +1082,22 @@ void InstallService::Pause(GameId id) {
   wake_.notify_all();
 }
 
+void InstallService::SetDownloadsHeld(bool held) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (downloads_held_ == held) return;
+  downloads_held_ = held;
+  if (held && active_) {
+    if (auto* job = Find(*active_); job && !job->view.locked && !job->dropped) {
+      job->view.state = InstallJobState::kQueued;
+      job->view.failure.clear();
+      job->rate.Reset(); job->view.bytes_per_second.reset(); job->view.eta_seconds.reset();
+      active_cancel_.store(true);
+    }
+  }
+  Publish();
+  wake_.notify_all();
+}
+
 void InstallService::Resume(GameId id) {
   std::lock_guard<std::mutex> lock(mutex_);
   auto* job = Find(id);
@@ -1422,6 +1438,7 @@ void InstallService::Run() {
         std::optional<std::chrono::steady_clock::time_point> earliest;
         bool ready = false;
         for (const auto& job : jobs_) {
+          if (downloads_held_) break;
           if (job.view.state != InstallJobState::kQueued) continue;
           if (job.view.kind == InstallJobKind::kMove && !mover_) continue;  // moves wait for their runner
           if (job.not_before <= now) { ready = true; break; }

@@ -1031,7 +1031,7 @@ std::string action_label(const std::string& key) {
         {"sort-name", "Name"}, {"sort-recent-played", "Recently played"}, {"sort-recent-added", "Recently added"},
         {"sort-playtime", "Playtime"}, {"sort-install-size", "Install size"}, {"filter-installed", "Installed"},
         {"filter-genre-adventure", "Adventure"}, {"filter-controller-full", "Full controller support"},
-        {"filter-hide-demos", "Demos"}, {"filter-hide-family", "Family sharing"}, {"filters-reset", "Reset filters"}, {"refresh-library", "Refresh library"}, {"advance-clock", "Advance fixture clock"},
+        {"filter-hide-demos", "Demos"}, {"filter-hide-family", "Family sharing"}, {"library-search", "Search games…"}, {"filters-reset", "Reset filters"}, {"refresh-library", "Refresh library"}, {"advance-clock", "Advance fixture clock"},
         {"inject-download-failed", "Inject download failure"}, {"inject-verification-failed", "Inject verification failure"},
         {"inject-uninstall-failed", "Inject uninstall failure"},
         {"inject-storage-disconnect", "Disconnect storage"}, {"inject-controller-disconnect", "Disconnect controller"},
@@ -1050,7 +1050,7 @@ std::string action_label(const std::string& key) {
         {"gog-back", "Back"}, {"gog-retry", "Try again"},
         {"epic-sign-in", "Sign in…"}, {"epic-refresh", "Refresh library"}, {"epic-signout-confirm", "Sign out…"},
         {"epic-stay", "Stay signed in"}, {"epic-back", "Back"}, {"epic-retry", "Try again"}, {"epic-new-code", "New code"},
-        {"job-resume-all", "Resume all"}, {"job-clear-completed", "Clear completed"},
+        {"job-resume-all", "Resume all"}, {"job-pause-all", "Pause all"}, {"job-clear-completed", "Clear completed"},
         {"prep-clear-completed", "Clear completed"}, {"prep-cancel-all", "Cancel all"}, {"prep-pause-all", "Pause all"}, {"prep-resume-all", "Resume all"}, {"storage-close", "Close"}, {"collection-new", "New collection…"}, {"collection-manage", "Manage collections"},
         {"about-version", "Version"}, {"self-update-install", "Download and install"}, {"self-update-skip", "Skip this version"},
         {"self-update-restart", "Restart Playden"}, {"self-update-cancel", "Cancel update"},
@@ -4637,7 +4637,68 @@ void Simulation::ProfileNotice(const std::string& message, const std::string& de
     rebuild_view();
 }
 
-void Simulation::queue_service_action(ServiceAction action, Store store, std::string profile_id) {
+void Simulation::MergeCachedLibrary(Store store, std::vector<playden::GameSummary> games,
+                                    std::string owner_slot, std::string owner_name) {
+    if (!live()) return;
+    for (auto& summary : games) {
+        if (!summary.id.valid() || summary.id.store != store || trimmed(summary.title).empty()) continue;
+        Game game;
+        game.id = summary.id;
+        game.title = std::move(summary.title);
+        game.folded_title = FoldLibraryText(game.title);
+        game.description = std::move(summary.description);
+        game.source = std::string(Traits(store).name);
+        game.artwork_source = std::move(summary.artwork_source);
+        game.hero_source = std::move(summary.hero_source);
+        game.playtime_minutes = summary.playtime_minutes;
+        if (summary.last_played_unix_seconds)
+            game.last_played = static_cast<std::int64_t>(*summary.last_played_unix_seconds);
+        if (summary.added_at_unix_seconds)
+            game.added_at = static_cast<std::int64_t>(*summary.added_at_unix_seconds);
+        game.demo = summary.demo;
+        game.family_shared = summary.family_shared;
+        game.owned_by_active = false;
+        game.owner_name = owner_name;
+        game.owner_slot = owner_slot;
+        apply_play_history(game, play_history_);
+        auto [it, inserted] = merged_cache_.try_emplace(game.id, std::move(game));
+        if (!inserted) {  // another saved account also owns it: aggregate stats, keep first owner
+            auto& kept = it->second;
+            const auto& fresh = merged_cache_.at(game.id);
+            (void)fresh;
+        }
+        // Join the visible grid now if the active account doesn't already list it.
+        if (!find_game(state_, it->first)) state_.games.push_back(it->second);
+        else {
+            for (auto& shown : state_.games) if (shown.id == it->first) {
+                if (it->second.playtime_minutes.value_or(0) > shown.playtime_minutes.value_or(0))
+                    shown.playtime_minutes = it->second.playtime_minutes;
+                if (it->second.last_played.value_or(0) > shown.last_played.value_or(0))
+                    shown.last_played = it->second.last_played;
+            }
+        }
+    }
+    rebuild_view();
+}
+
+bool Simulation::OpenPendingGame(const std::string& game_key) {
+    const auto id = key_id(game_key);
+    const auto* game = id.valid() ? find_game(state_, id) : nullptr;
+    if (!game || !game->owned_by_active) return false;
+    state_.navigation.modals.clear();
+    state_.navigation.selected_game_id = id;
+    state_.navigation.detail_id = id;
+    state_.navigation.detail_origin = Route::Library;
+    state_.navigation.route = Route::Details;
+    state_.navigation.focus_key = is_installed(state_, id) ? "details-play" : "details-install";
+    rebuild_view();
+    // Installed: start it. Not installed: open the install sheet. Same actions as the buttons.
+    if (is_installed(state_, id)) action("runtime-play");
+    else action("live-install");
+    return true;
+}
+
+void Simulation::queue_service_action(ServiceAction action, Store store, std::string profile_id, std::string pending_game) {
     constexpr std::size_t kMaxPendingActions = 32;
     const bool barrier = action == ServiceAction::SignOut || action == ServiceAction::SwitchAccount;
     if (barrier && std::find_if(pending_service_actions_.begin(), pending_service_actions_.end(), [&](const ServiceRequest& pending) {
@@ -4651,7 +4712,7 @@ void Simulation::queue_service_action(ServiceAction action, Store store, std::st
         if (disposable == pending_service_actions_.end()) return;
         pending_service_actions_.erase(disposable);
     }
-    pending_service_actions_.push_back({action, store, std::move(profile_id)});
+    pending_service_actions_.push_back({action, store, std::move(profile_id), std::move(pending_game)});
 }
 
 bool Simulation::other_account_signed_in() const {
@@ -5726,6 +5787,20 @@ bool Simulation::UpdateLibrary(LibraryUpdate update) {
         for (auto& game : state_.games)
             if (game.id.store > update.source) merged.push_back(std::move(game));
         state_.games = std::move(merged);
+        // Merged library: non-active accounts' cached games survive the active refresh.
+        for (auto& [cached_id, cached] : merged_cache_) {
+            if (cached_id.store != update.source) continue;
+            bool shown = false;
+            for (auto& shown_game : state_.games) if (shown_game.id == cached_id) {
+                shown = true;
+                shown_game.owned_by_active = true;
+                if (cached.playtime_minutes.value_or(0) > shown_game.playtime_minutes.value_or(0))
+                    shown_game.playtime_minutes = cached.playtime_minutes;
+                if (cached.last_played.value_or(0) > shown_game.last_played.value_or(0))
+                    shown_game.last_played = cached.last_played;
+            }
+            if (!shown) state_.games.push_back(cached);
+        }
 
         const auto current_visible = visible_games();
         const auto retained = std::find_if(current_visible.begin(), current_visible.end(), [prior_id](const Game* game) {
@@ -6011,7 +6086,7 @@ playden::Preferences Simulation::ExportPreferences() const {
             state_.web_access, state_.content_language, state_.hide_run_once_help, state_.hide_launcher_help,
             state_.runtime_prompt_kit, state_.recipe_votes, state_.sharing_explained, state_.share_name,
             state_.reports_explained, state_.share_as, state_.ask_after_games, state_.steam_invisible,
-            state_.steam_online_notice, state_.nightly_updates};
+            state_.steam_online_notice, state_.nightly_updates, state_.download_cap_mbps, state_.pause_downloads_while_playing};
 }
 
 void Simulation::apply_organization_snapshot(const playden::OrganizationSnapshot& snapshot) {
@@ -6354,6 +6429,8 @@ bool Simulation::ApplyPreferences(PersistenceLoadToken token,
         state_.beta_updates = loaded.preferences.beta_updates;
         state_.nightly_updates = loaded.preferences.nightly_updates;
         state_.downloads_slow_network = loaded.preferences.downloads_slow_network;
+        state_.download_cap_mbps = loaded.preferences.download_cap_mbps;
+        state_.pause_downloads_while_playing = loaded.preferences.pause_downloads_while_playing;
         state_.download_server = loaded.preferences.download_server;
         state_.web_access = loaded.preferences.web_access;
         state_.stay_signed_in = loaded.preferences.steam_stay_signed_in;
@@ -9177,11 +9254,12 @@ void Simulation::rebuild_view() {
                     if (profile.id == slot) {
                         const bool needs_sign_in = profile.active && !profile.has_session;
                         item.title = (remove ? "Remove " : "") + profile.display_name +
-                                     (needs_sign_in ? " (not signed in)" : profile.active ? " (current)" : profile.has_session ? "" : " (not signed in)");
+                                     (needs_sign_in ? " (new — sign in)" : profile.active ? " (current)" : profile.has_session ? " (saved)" : " (empty)");
                         item.subtitle = remove ? "Deletes only this saved sign-in on this PS5."
-                                               : needs_sign_in ? "Sign in to finish adding this account. Restart Playden first if you just added it."
-                                               : profile.active ? "This account is already active."
-                                                                : "Switches after you restart Playden.";
+                                               : needs_sign_in ? "Tap to sign in and finish adding this account."
+                                               : profile.active ? "This is the account Playden is using now."
+                                               : profile.has_session ? "Saved sign-in. Tap to switch; takes effect after you restart Playden."
+                                                                     : "No sign-in saved yet. Tap to switch to it, restart Playden, then sign in.";
                         item.enabled = remove ? !profile.active : (!profile.active || needs_sign_in);
                         item.dangerous = remove;
                     }
@@ -9253,6 +9331,12 @@ void Simulation::rebuild_view() {
                 if (const auto label = move_action_label(action_key); !label.empty())
                     if (const auto* job = find_job(state_, action_key.substr(action_key.find('-', 4) + 1)); job && job->move)
                         item.title = label;
+            if (modal.id == "download-cap" && action_key.rfind("download-cap-", 0) == 0) {
+                const int mbps = std::stoi(action_key.substr(13));
+                item.title = mbps == 0 ? "Unlimited" : std::to_string(mbps) + " MB/s";
+                item.subtitle = mbps == 0 ? "Full speed." : "Downloads stay near this speed.";
+                item.selected = state_.download_cap_mbps == mbps;
+            }
             if (modal.id == "download-server") {
                 if (action_key == "download-server-fastest") {
                     item.title = "Fastest";
@@ -11122,7 +11206,8 @@ void Simulation::rebuild_view() {
         view_.title = "Library";
         const auto games = visible_games();
         view_.total_count = games.size();
-        view_.subtitle = std::to_string(games.size()) + " games";
+        view_.subtitle = std::to_string(games.size()) + " games" +
+                         (state_.library.query.empty() ? " · Touchpad to search" : " · Search: " + state_.library.query);
         if (state_.library_loading) view_.subtitle += live() ? " · Refreshing library…" : " · Refreshing fixture library…";
         else if (live() && state_.library_offline) view_.subtitle += " · Cached library";
         if (live() && !state_.account().error.empty()) view_.subtitle += " · " + state_.account().error;
@@ -11245,6 +11330,13 @@ void Simulation::rebuild_view() {
             update_rows();
         }
         if (live() && game) {
+            if (!game->owned_by_active && !game->owner_slot.empty()) {
+                auto& sw = row("details-switch-owner", RowKind::Action,
+                               "Switch to " + game->owner_name + (installed ? " & play" : " & install"), "switch-owner");
+                sw.subtitle = "Owned by " + game->owner_name + " (" + game->source +
+                              "). Switches account; restart Playden and this game opens by itself.";
+                sw.game_id = game->id;
+            }
             // Real install state: an install job, a finished install, or what Steam allows.
             const auto* job = find_job(state_, ToKey(game->id));
             if (installed) {
@@ -12197,6 +12289,14 @@ void Simulation::rebuild_view() {
             slow.subtitle = state_.downloads_slow_network
                 ? "16 pieces at a time. Turn it off if downloads got slower."
                 : "Off: 8 pieces at a time. Turn it on if downloads stay near 1 MB/s.";
+            auto& cap = add("settings-download-cap", RowKind::Action, "Download speed limit", "download-cap-picker");
+            cap.value = state_.download_cap_mbps == 0 ? "Unlimited" : std::to_string(state_.download_cap_mbps) + " MB/s";
+            cap.subtitle = "Caps game downloads on every store. Leave Unlimited for full speed.";
+            auto& hold = add("settings-pause-while-playing", RowKind::Toggle, "Pause downloads while playing", "toggle-pause-while-playing");
+            hold.selected = state_.pause_downloads_while_playing;
+            hold.subtitle = state_.pause_downloads_while_playing
+                ? "Downloads pause cleanly when a game starts and resume when you come back."
+                : "Off. Downloads can't run while a game is in front anyway; this just stops them cleanly first.";
         }
         begin_section("Web access");
         {
@@ -14112,6 +14212,10 @@ void Simulation::activate() {
             return other.state == JobState::Paused || other.state == JobState::Interrupted;
         });
         if (waiting > 1) actions.push_back("job-resume-all");
+        const auto active_jobs = std::count_if(state_.jobs.begin(), state_.jobs.end(), [](const Job& other) {
+            return other.state == JobState::Downloading || other.state == JobState::Verifying || other.state == JobState::Queued;
+        });
+        if (active_jobs > 1) actions.push_back("job-pause-all");
         if (job && job->state == JobState::Failed) actions.push_back("job-retry-" + id);
         // Another download is running or ahead in the queue: this one goes first, the running one waits behind it.
         const bool behind = job && std::any_of(state_.jobs.begin(), state_.jobs.end(), [job](const Job& other) {
@@ -14476,6 +14580,14 @@ void Simulation::activate() {
         pending_runtime_cleanup_ = true;
         close_modal();
         push_notice({"runtime-cleanup", "Unused game settings data cleaned up", "", false, kLiveNoticeSeconds, false, ""});
+    } else if (live() && action_name == "switch-owner") {
+        const auto id = state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
+        const auto* game = find_game(state_, id);
+        if (game && !game->owned_by_active && !game->owner_slot.empty()) {
+            queue_service_action(ServiceAction::SwitchProfile, id.store, game->owner_slot, ToKey(id));
+            push_notice({"profiles", "Switching to " + game->owner_name, "", false, kLiveNoticeSeconds * 2, false,
+                         "Restart Playden to finish. " + game->title + " opens by itself after the restart."});
+        }
     } else if (live() && (action_name == "runtime-play" || action_name == "play-detailed-logs")) {
         const auto id = state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
         if (action_name == "play-detailed-logs") {
@@ -14533,6 +14645,13 @@ void Simulation::activate() {
     } else if (live() && action_name == "open-downloads") {
         state_.navigation.route = Route::Downloads;
         state_.navigation.focus_key = "job-" + ToKey(state_.navigation.detail_id.value_or(GameId{}));
+    } else if (action_name == "job-pause-all") {
+        for (auto& job : state_.jobs) {
+            if (job.state != JobState::Downloading && job.state != JobState::Verifying && job.state != JobState::Queued) continue;
+            if (live()) pending_install_requests_.push_back({InstallRequestKind::Pause, job.game_id});
+            else job.state = JobState::Paused;
+        }
+        close_modal();
     } else if (action_name == "job-resume-all") {
         // Every paused download goes back in the queue, in its current order.
         for (auto& job : state_.jobs) {
@@ -15212,6 +15331,8 @@ void Simulation::activate() {
         const auto filter = action_name.substr(7);
         if (state_.library.filters.contains(filter)) state_.library.filters.erase(filter); else state_.library.filters.insert(filter);
         close_modal(); reconcile_library_selection(state_); save_profile();
+    } else if (action_name == "library-search") {
+        close_modal(); start_editor("Search", state_.library.query);
     } else if (action_name == "filters-reset") {
         state_.library.filters.clear(); state_.library.sort = "name"; state_.library.view_sort.clear(); close_modal(); reconcile_library_selection(state_); save_profile();
     } else if (action_name == "game-settings") {
@@ -16060,6 +16181,21 @@ void Simulation::activate() {
             request_submission_status(game, false);
         }
     }
+    else if (action_name == "download-cap-picker") {
+        open_modal({"download-cap", "Download speed limit", state_.navigation.focus_key,
+                    {"download-cap-0", "download-cap-50", "download-cap-20", "download-cap-10", "download-cap-5",
+                     "download-cap-2", "download-cap-1", "cancel"}, 0, false});
+    }
+    else if (action_name.rfind("download-cap-", 0) == 0) {
+        state_.download_cap_mbps = std::stoi(action_name.substr(13));
+        close_modal();
+        state_.navigation.focus_key = "settings-download-cap";
+        save_profile();
+    }
+    else if (action_name == "toggle-pause-while-playing") {
+        state_.pause_downloads_while_playing = !state_.pause_downloads_while_playing;
+        save_profile();
+    }
     else if (action_name == "toggle-downloads-slow") {
         state_.downloads_slow_network = !state_.downloads_slow_network;
         save_profile();
@@ -16358,9 +16494,17 @@ void Simulation::activate() {
                     [&](const LiveProfile& p){ return p.store == store && p.id == slot && p.active && !p.has_session; });
                 close_modal();
                 if (needs_sign_in) {
-                    push_notice({"profiles", std::string("Sign in to ") + store_label(store), "", false,
-                                 kLiveNoticeSeconds * 2, false,
-                                 "Restart Playden if you just added this account, then use Sign in in Settings. Your other accounts stay saved."});
+                    const auto auth = state_.account(store).authentication;
+                    const bool old_account_live = auth == AuthState::SignedIn || auth == AuthState::Offline;
+                    if (old_account_live) {
+                        // Just added: the previous account is still live in memory. Signing in now would
+                        // fight its session, so the restart really is required first.
+                        push_notice({"profiles", "Restart Playden to sign in", "", false,
+                                     kLiveNoticeSeconds * 2, false,
+                                     "Close and reopen Playden, then tap this account again to sign in. Your other accounts stay saved."});
+                    } else if (store == Store::kEpic) open_epic_sign_in();
+                    else if (store == Store::kGog) open_gog_sign_in();
+                    else open_sign_in();
                 } else if (live())
                     queue_service_action(remove ? ServiceAction::RemoveProfile : ServiceAction::SwitchProfile,
                                          store, slot);
@@ -16929,7 +17073,7 @@ bool Simulation::action(const std::string& logical_action, bool repeat) {
             actions.insert(actions.end(), filters.begin(), filters.end());
             actions.push_back("compat-picker");
             if (!library_filter_stores(state_).empty()) actions.push_back("store-picker");
-            actions.insert(actions.end(), {"divider", "filters-reset", "refresh-library", "cancel"});
+            actions.insert(actions.end(), {"divider", "library-search", "filters-reset", "refresh-library", "cancel"});
         open_modal({"filters", "Sort and filters", state_.navigation.focus_key, std::move(actions), 0, false});
         }
     }
@@ -19647,7 +19791,7 @@ bool Simulation::known_problem(GameId id) const {
 std::vector<std::string> Simulation::tile_context_actions() {
     // What a tile keeps of the page's sheet, in the page's order. Game settings stays on the page, where Play is after
     // a change; so do the rows that open more sheets (Maintenance…, Manage DLC…, Move to…) and Start.
-    static const std::set<std::string> kept{"cancel-download", "heading-library", "favorite", "collection", "note", "hide",
+    static const std::set<std::string> kept{"cancel-download", "mods-folder", "storage-saves", "heading-library", "favorite", "collection", "note", "hide",
                                             "heading-rating", "compat-notes", "compatibility", "share-feedback", "divider", "uninstall",
                                             "import-remove", "cancel"};
     auto actions = details_context_actions();

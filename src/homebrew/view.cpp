@@ -2108,6 +2108,8 @@ class Render::Impl
     float corner_badges(const Game &game, const gfx::Rect &rect, bool status_badge)
     {
         float taken = 0.0F;
+        if (!game.owned_by_active && !game.owner_name.empty())
+            taken += corner_badge(rect, game.owner_name, taken);
         if (game.demo)
             taken += corner_badge(rect, "Demo", taken);
         if (game.family_shared && !(game.demo && status_badge))

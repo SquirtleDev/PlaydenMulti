@@ -36,7 +36,7 @@ constexpr const char* kKeys[] = {"reduce_motion", "title_store_suffix", "cloud_s
                                           "hide_run_once_help", "hide_launcher_help", "runtime_prompt_kit",
                                           "recipe_votes", "sharing_explained", "share_name", "reports_explained",
                                           "share_as", "ask_after_games", "steam_invisible", "steam_online_notice",
-                                          "nightly_updates"};
+                                          "nightly_updates", "download_cap_mbps", "pause_downloads_while_playing"};
 
 bool ParseFlag(const std::string& value, bool* flag) {
   if (value != "0" && value != "1") return false;
@@ -59,7 +59,8 @@ bool ParseKeyed(const std::string& serialized, int version, Preferences* prefere
   std::size_t start = header.size();
   // Version 11 added two fields, version 13 three and version 14 three; the others (15 to 17 too) one each from
   // version 8's eight.
-  const std::size_t count = static_cast<std::size_t>(version >= 14 ? version + 5 - missing
+  const std::size_t count = static_cast<std::size_t>(version >= 18 ? version + 6
+                                                     : version >= 14 ? version + 5 - missing
                                                      : version >= 13 ? version + 3 : version >= 11 ? version + 1 : version);
   for (std::size_t field = 0; field < count; ++field) {
     const char* key = kKeys[field];
@@ -113,6 +114,11 @@ bool ParseKeyed(const std::string& serialized, int version, Preferences* prefere
   if (version >= 15 && !ParseFlag(values[19], &parsed.steam_invisible)) return false;
   if (version >= 16 && !ParseFlag(values[20], &parsed.steam_online_notice)) return false;
   if (version >= 17 && !ParseFlag(values[21], &parsed.nightly_updates)) return false;
+  if (version >= 18) {
+    try { parsed.download_cap_mbps = std::stoi(values[22]); } catch (...) { return false; }
+    if (parsed.download_cap_mbps < 0 || parsed.download_cap_mbps > 1000) return false;
+    if (!ParseFlag(values[23], &parsed.pause_downloads_while_playing)) return false;
+  }
   *preferences = std::move(parsed);
   return true;
 }
@@ -155,7 +161,7 @@ PreferencesLoadResult PreferencesStore::Load() const {
                 (kept ? std::string(", kept as ") + kDamagedPreferencesPath : std::string()) + "; defaults restored"};
   }
   Preferences keyed;
-  if (ParseKeyed(serialized, 17, &keyed) || ParseKeyed(serialized, 16, &keyed) || ParseKeyed(serialized, 15, &keyed) || ParseKeyed(serialized, 14, &keyed) || ParseKeyed(serialized, 14, &keyed, 1) || ParseKeyed(serialized, 14, &keyed, 2) || ParseKeyed(serialized, 13, &keyed) || ParseKeyed(serialized, 12, &keyed) || ParseKeyed(serialized, 11, &keyed) || ParseKeyed(serialized, 10, &keyed) || ParseKeyed(serialized, 9, &keyed) || ParseKeyed(serialized, 8, &keyed))
+  if (ParseKeyed(serialized, 18, &keyed) || ParseKeyed(serialized, 17, &keyed) || ParseKeyed(serialized, 16, &keyed) || ParseKeyed(serialized, 15, &keyed) || ParseKeyed(serialized, 14, &keyed) || ParseKeyed(serialized, 14, &keyed, 1) || ParseKeyed(serialized, 14, &keyed, 2) || ParseKeyed(serialized, 13, &keyed) || ParseKeyed(serialized, 12, &keyed) || ParseKeyed(serialized, 11, &keyed) || ParseKeyed(serialized, 10, &keyed) || ParseKeyed(serialized, 9, &keyed) || ParseKeyed(serialized, 8, &keyed))
     return PreferencesLoadResult{std::move(keyed), PreferencesLoadStatus::kLoaded, std::string()};
   bool beta_updates = false;
   if (serialized.rfind("version=7\n", 0) == 0) {
@@ -263,7 +269,8 @@ Result<void> PreferencesStore::Save(const Preferences& preferences) const {
                     : preferences.recipe_votes == RecipeVotesPreference::kOff ? "2" : "0";
   // The Nightly track is the only one version 16 can't say: see kKeys.
   const bool nightly = preferences.beta_updates && preferences.nightly_updates;
-  const std::string text = std::string(nightly ? "version=17" : "version=16") + "\nreduce_motion=" + (preferences.reduce_motion ? "1" : "0") +
+  const bool capped = preferences.download_cap_mbps > 0 || preferences.pause_downloads_while_playing;
+  const std::string text = std::string(capped ? "version=18" : nightly ? "version=17" : "version=16") + "\nreduce_motion=" + (preferences.reduce_motion ? "1" : "0") +
                            "\ntitle_store_suffix=" + (preferences.title_store_suffix ? "1" : "0") +
                            "\ncloud_saves_auto=" + (preferences.cloud_saves_auto ? "1" : "0") +
                            "\nsteam_sign_in_password=" + (preferences.steam_sign_in_password ? "1" : "0") +
@@ -286,7 +293,10 @@ Result<void> PreferencesStore::Save(const Preferences& preferences) const {
                            "\nask_after_games=" + (preferences.ask_after_games ? "1" : "0") +
                            "\nsteam_invisible=" + (preferences.steam_invisible ? "1" : "0") +
                            "\nsteam_online_notice=" + (preferences.steam_online_notice ? "1" : "0") +
-                           (nightly ? "\nnightly_updates=1" : "") + "\n";
+                           ((nightly || capped) ? std::string("\nnightly_updates=") + (nightly ? "1" : "0") : "") +
+                           (capped ? "\ndownload_cap_mbps=" + std::to_string(preferences.download_cap_mbps) +
+                                      "\npause_downloads_while_playing=" +
+                                      (preferences.pause_downloads_while_playing ? "1" : "0") : "") + "\n";
   return storage_.WriteAtomic(kPreferencesPath, Bytes(text.begin(), text.end()));
 }
 

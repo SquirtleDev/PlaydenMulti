@@ -1,6 +1,7 @@
 #include "steam/backend/cdn_client.h"
 
 #include "steam/backend/json.h"
+#include "stores/rate_limiter.h"
 
 #include <algorithm>
 
@@ -177,8 +178,10 @@ CdnError CdnClient::Chunk(const ContentServer& server, std::uint32_t depot_id, c
   if (!ValidCdnHost(server.vhost) || sha_hex.size() != 40 ||
       !std::all_of(sha_hex.begin(), sha_hex.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
     return CdnError::kProtocol;
-  return Get(Scheme(server) + server.vhost + "/depot/" + std::to_string(depot_id) + "/chunk/" + sha_hex,
-             max_bytes, 30'000, cancel, out, !server.https);
+  const auto result = Get(Scheme(server) + server.vhost + "/depot/" + std::to_string(depot_id) + "/chunk/" + sha_hex,
+                          max_bytes, 30'000, cancel, out, !server.https);
+  if (result == CdnError::kNone && out) stores::ChargeDownloadBytes(out->size(), cancel);
+  return result;
 }
 
 }  // namespace playden::steam
