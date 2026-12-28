@@ -1485,6 +1485,9 @@ public:
     // Merged library: a non-active account's cached games join the grid (owner-labeled).
     void MergeCachedLibrary(Store store, std::vector<playden::GameSummary> games,
                             std::string owner_slot, std::string owner_name);
+    // Drop merged games whose owner slot is gone or became active (stale-owner cleanup
+    // before each re-merge; active account's own games are never touched).
+    void PruneMergedLibrary(const std::vector<std::pair<Store, std::string>>& valid_owners);
     // After a switch+restart: open the pending merged game (Play if installed, else Install sheet).
     bool OpenPendingGame(const std::string& game_key);
     void ProfileNotice(const std::string& message, const std::string& detail, bool failure);
