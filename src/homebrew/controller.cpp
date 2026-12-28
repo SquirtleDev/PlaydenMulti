@@ -10,6 +10,8 @@
 #include "steam/install_volumes.h"
 #include "steam/secret.h"
 #include "library/cache.h"
+#include "epic/account_key.h"
+#include "gog/account_key.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -377,6 +379,83 @@ profiles::Store ProfileStoreOf(Store store) {
 const char* ProfileStoreLabel(Store store) {
   return store == Store::kEpic ? "Epic" : store == Store::kGog ? "GOG" : "Steam";
 }
+
+const char* ProfileStoreDir(Store store) {
+  return store == Store::kEpic ? "epic" : store == Store::kGog ? "gog" : "steam";
+}
+// Derive a saved slot's library-cache key from its own session file, so accounts saved
+// before account_key existed join the merged library without being switched to first.
+// Only the identity field is read out; the buffer (which holds tokens) is wiped and
+// nothing is logged. 0 when the session is missing or not in the expected format.
+std::uint64_t DeriveSlotAccountKey(Store store, const std::string& root, const std::string& slot_id) {
+  const std::string path = root + "/profiles/" + ProfileStoreDir(store) + "/" + slot_id +
+                           (store == Store::kSteam ? "/session.v1" : "/session");
+  std::FILE* file = std::fopen(path.c_str(), "rb");
+  if (!file) return 0;
+  std::string data;
+  char chunk[4096];
+  std::size_t read = 0;
+  while ((read = std::fread(chunk, 1, sizeof chunk, file)) > 0) {
+    data.append(chunk, read);
+    if (data.size() > 128 * 1024) break;
+  }
+  std::fclose(file);
+  std::uint64_t key = 0;
+  const auto u16le = [&data](std::size_t at) -> std::uint32_t {
+    return static_cast<std::uint8_t>(data[at]) |
+           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(data[at + 1])) << 8);
+  };
+  const auto u32le = [&data](std::size_t at) -> std::uint32_t {
+    std::uint32_t value = 0;
+    for (int i = 0; i < 4; ++i)
+      value |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(data[at + i])) << (8 * i);
+    return value;
+  };
+  if (store == Store::kSteam) {
+    // PLDSESS1 envelope: magic(8) version u16 flags u16 payload u32 crc u32, then steam_id u64.
+    if (data.size() >= 28 && data.compare(0, 8, "PLDSESS1") == 0 && u16le(8) == 1 &&
+        u32le(12) == data.size() - 20) {
+      std::uint64_t steam_id = 0;
+      for (int i = 0; i < 8; ++i)
+        steam_id |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(data[20 + i])) << (8 * i);
+      key = steam_id;
+    }
+  } else if (store == Store::kEpic) {
+    const std::string marker = "\naccount_id=";
+    std::size_t at = data.rfind(marker);
+    if (at == std::string::npos && data.rfind("account_id=", 0) == 0) at = 0;
+    else if (at != std::string::npos) at += 1;
+    if (at != std::string::npos) {
+      const std::size_t begin = at + 11;
+      const std::size_t end = data.find('\n', begin);
+      if (end != std::string::npos && end - begin == 32)
+        key = epic::AccountKey(std::string_view(data).substr(begin, 32));
+    }
+  } else {
+    // PDGOGS\0\1 envelope: magic(8) version u8 payload u32 crc u32, then u16-prefixed
+    // refresh token, user ID, username. Only the user ID is taken out.
+    if (data.size() >= 17 && data.compare(0, 6, "PDGOGS") == 0 && data[6] == '\0' && data[7] == '\1' &&
+        static_cast<std::uint8_t>(data[8]) == 1 && u32le(9) == data.size() - 17) {
+      std::size_t at = 17;
+      const auto skip_string = [&]() {
+        if (at + 2 > data.size()) return false;
+        const std::size_t size = u16le(at);
+        at += 2;
+        if (at + size > data.size()) return false;
+        at += size;
+        return true;
+      };
+      if (skip_string() && at + 2 <= data.size()) {
+        const std::size_t size = u16le(at);
+        at += 2;
+        if (size >= 1 && size <= 20 && at + size <= data.size())
+          key = gog::AccountKey(std::string_view(data).substr(at, size));
+      }
+    }
+  }
+  platform::ZeroizeSecret(data);
+  return key;
+}
 }  // namespace
 void Controller::RefreshProfiles() {
   if (profile_root_.empty()) return;
@@ -406,16 +485,34 @@ void Controller::RefreshProfiles() {
       }
     }
   }
-  if (!changed) return;
+  // Backfill account_key for EVERY saved slot that lacks one (slots created before the
+  // field existed): derive it from the slot's own session file and persist it, so the
+  // merged library below can find each account's cached games without a switch first.
+  for (const Store which : {Store::kSteam, Store::kEpic, Store::kGog}) {
+    for (const auto& slot : store.List(ProfileStoreOf(which))) {
+      if (slot.account_key != 0 || !slot.has_session) continue;
+      const std::uint64_t key = DeriveSlotAccountKey(which, profile_root_, slot.id);
+      std::string error;
+      if (key != 0 && store.SetAccountKey(ProfileStoreOf(which), slot.id, key, &error)) changed = true;
+    }
+  }
+  if (!changed && merged_once_) return;
   profiles_dirty_ = false;
   std::vector<LiveProfile> out;
   for (const Store which : {Store::kSteam, Store::kEpic, Store::kGog})
     for (const auto& slot : store.List(ProfileStoreOf(which)))
       out.push_back({which, slot.id, slot.display_name, slot.active, slot.has_session, slot.account_key});
   model_.SetProfiles(out);
-  // Merged all-accounts library: non-active accounts' cached libraries join the grid.
-  // Their snapshots froze at their last active session; no token is used in background.
+  // Merged all-accounts library: EVERY non-active saved account's cached library joins
+  // the grid with its owner badge. Snapshots froze at each account's last active session
+  // (the active account refreshes live on start/switch and re-saves its cache); no
+  // non-active token is used in the background. Prune first so removed or newly-active
+  // owners don't leave stale games behind.
   {
+    std::vector<std::pair<Store, std::string>> valid_owners;
+    for (const auto& profile : out)
+      if (!profile.active && profile.has_session) valid_owners.emplace_back(profile.store, profile.id);
+    model_.PruneMergedLibrary(valid_owners);
     Storage storage(profile_root_);
     for (const auto& profile : out) {
       if (profile.active || profile.account_key == 0) continue;
@@ -426,6 +523,7 @@ void Controller::RefreshProfiles() {
       if (snapshot.ok() && !snapshot.value().games.empty())
         model_.MergeCachedLibrary(profile.store, std::move(snapshot.value().games), profile.id, profile.display_name);
     }
+    merged_once_ = true;
   }
 }
 void Controller::HandleProfileAction(const ServiceRequest& request) {
