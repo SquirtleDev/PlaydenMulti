@@ -41,4 +41,10 @@ int main(){auto root=fs::canonical(fs::temp_directory_path())/"playden-profile-t
  assert(ps.SnapshotActive(Store::kSteam,"profile-1","Main",&err,76561198000000000ULL));
  bool key_ok=false;for(auto&slot:ps.List(Store::kSteam))if(slot.id=="profile-1")key_ok=slot.account_key==76561198000000000ULL;
  assert(key_ok);
+ // SetAccountKey backfills a pre-account_key slot and persists; rejects 0/unknown
+ assert(!ps.SetAccountKey(Store::kSteam,"profile-1",0,&err));
+ assert(!ps.SetAccountKey(Store::kSteam,"profile-999",123,&err));
+ assert(ps.SetAccountKey(Store::kEpic,"profile-1",424242,&err));
+ bool backfilled=false;for(auto&slot:ps.List(Store::kEpic))if(slot.id=="profile-1")backfilled=slot.account_key==424242;
+ assert(backfilled);
  std::printf("profile_store ok\n");return 0;}
