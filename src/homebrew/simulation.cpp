@@ -4664,8 +4664,17 @@ void Simulation::MergeCachedLibrary(Store store, std::vector<playden::GameSummar
         auto [it, inserted] = merged_cache_.try_emplace(game.id, std::move(game));
         if (!inserted) {  // another saved account also owns it: aggregate stats, keep first owner
             auto& kept = it->second;
-            const auto& fresh = merged_cache_.at(game.id);
-            (void)fresh;
+            if (game.playtime_minutes.value_or(0) > kept.playtime_minutes.value_or(0))
+                kept.playtime_minutes = game.playtime_minutes;
+            if (game.last_played.value_or(0) > kept.last_played.value_or(0))
+                kept.last_played = game.last_played;
+            // Same owner re-merged with a fresher snapshot: take its title/art.
+            if (kept.owner_slot == owner_slot) {
+                kept.title = game.title;
+                kept.folded_title = game.folded_title;
+                if (!game.artwork_source.empty()) kept.artwork_source = game.artwork_source;
+                if (!game.hero_source.empty()) kept.hero_source = game.hero_source;
+            }
         }
         // Join the visible grid now if the active account doesn't already list it.
         if (!find_game(state_, it->first)) state_.games.push_back(it->second);
@@ -4678,6 +4687,22 @@ void Simulation::MergeCachedLibrary(Store store, std::vector<playden::GameSummar
             }
         }
     }
+    rebuild_view();
+}
+
+void Simulation::PruneMergedLibrary(const std::vector<std::pair<Store, std::string>>& valid_owners) {
+    if (!live()) return;
+    // Slot ids repeat across stores ("profile-1" on Steam and Epic), so owners key by store+slot.
+    const auto valid = [&valid_owners](const Game& game) {
+        return std::any_of(valid_owners.begin(), valid_owners.end(), [&game](const auto& owner) {
+            return owner.first == game.id.store && owner.second == game.owner_slot;
+        });
+    };
+    for (auto it = merged_cache_.begin(); it != merged_cache_.end();)
+        it = valid(it->second) ? std::next(it) : merged_cache_.erase(it);
+    std::erase_if(state_.games, [&valid](const Game& game) {
+        return !game.owned_by_active && !game.owner_slot.empty() && !valid(game);
+    });
     rebuild_view();
 }
 
@@ -11334,7 +11359,7 @@ void Simulation::rebuild_view() {
                 auto& sw = row("details-switch-owner", RowKind::Action,
                                "Switch to " + game->owner_name + (installed ? " & play" : " & install"), "switch-owner");
                 sw.subtitle = "Owned by " + game->owner_name + " (" + game->source +
-                              "). Switches account; restart Playden and this game opens by itself.";
+                              "), from that account's saved library. Switches account; restart Playden and this game opens by itself.";
                 sw.game_id = game->id;
             }
             // Real install state: an install job, a finished install, or what Steam allows.
