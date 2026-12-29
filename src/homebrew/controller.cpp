@@ -526,6 +526,63 @@ void Controller::RefreshProfiles() {
     merged_once_ = true;
   }
 }
+void Controller::StartProfileSession(Store store, bool has_session) {
+  // The slot file already swapped (previous login saved in its slot). Start
+  // sign-in/restore NOW in this process: no restart, no dead empty slot.
+  // Library caches are Reset (in-memory only), never Clear, so every saved
+  // account's cached library survives for the merged library.
+  if (store == Store::kSteam) {
+    if (request_) service_->Cancel(request_);
+    request_ = 0;
+    retry_saved_session_ = false;
+    reauthenticating_ = false;
+    begin_after_clear_ = false;
+    if (library_) library_->Reset();
+    if (persistence_) persistence_->Reset();
+    if (friends_) friends_->Invalidate();
+    friends_account_.clear();
+    established_auth_ = AuthState::SignedOut;
+    if (has_session) {
+      phase_ = Phase::Restore;
+      request_ = service_->RestoreSession();
+      Update(AuthState::Restoring, {}, true);
+    } else {
+      phase_ = Phase::SignIn;
+      password_sign_in_ = model_.state().sign_in_password;
+      if (password_sign_in_) {
+        Update(AuthState::Waiting, {}, true, {}, SignInStep::Password);
+      } else {
+        request_ = service_->BeginQrSignIn();
+        Update(AuthState::Waiting, {}, true);
+      }
+    }
+    return;
+  }
+  // Epic/GOG: the sign-in dialog queued BeginQr right after this action, so
+  // only reset the in-memory account here; a saved slot restores now.
+  if (auto* other = FindOtherAccount(store)) {
+    if (other->request) other->account->Cancel(other->request);
+    other->request = 0;
+    other->signing_in = false;
+    other->signing_out = false;
+    other->established = AuthState::SignedOut;
+    other->account_key = 0;
+    other->shown_key = 0;
+    if (library_) library_->Reset(store);
+    if (persistence_) persistence_->Reset(store);
+    if (has_session) {
+      AccountUpdate update;
+      update.authentication = AuthState::Restoring;
+      UpdateOther(*other, std::move(update));
+      other->request = other->account->RestoreSession();
+      if (!other->request) UpdateOther(*other, {});
+    } else {
+      AccountUpdate update;
+      update.authentication = AuthState::Waiting;
+      UpdateOther(*other, std::move(update));
+    }
+  }
+}
 void Controller::HandleProfileAction(const ServiceRequest& request) {
   const auto& state = model_.state();
   const bool busy = state.session == SessionState::Running || state.session == SessionState::Launching ||
@@ -545,14 +602,33 @@ void Controller::HandleProfileAction(const ServiceRequest& request) {
   }
   profiles::ProfileStore store(profile_root_);
   const auto which = ProfileStoreOf(request.store);
+  // Preserve logins: a signed-in account whose session is memory-only
+  // (Stay signed in off) has no slot file to save. Refuse instead of losing it.
+  if (request.action != ServiceAction::RemoveProfile) {
+    const auto auth = state.account(request.store).authentication;
+    const bool live_account = auth == AuthState::SignedIn || auth == AuthState::Offline;
+    bool active_saved = false;
+    for (const auto& slot : store.List(which))
+      if (slot.active && slot.has_session) active_saved = true;
+    if (live_account && !active_saved && !store.ActiveId(which).empty()) {
+      model_.ProfileNotice("Turn on Stay signed in first",
+                           "This sign-in is only in memory, so it can't be saved as an account yet. "
+                           "Turn on Stay signed in, then add or switch accounts. Nothing changed.", true);
+      return;
+    }
+  }
   std::string error;
   bool ok = false;
+  bool target_has_session = false;
   std::string message;
   if (request.action == ServiceAction::AddProfile) {
     const auto id = store.AddEmpty(which, &error);
     ok = !id.empty() && store.SwitchTo(which, id, &error);
+    target_has_session = false;
     message = std::string("Add ") + ProfileStoreLabel(request.store) + " account";
   } else if (request.action == ServiceAction::SwitchProfile) {
+    for (const auto& slot : store.List(which))
+      if (slot.id == request.profile_id) target_has_session = slot.has_session;
     ok = store.SwitchTo(which, request.profile_id, &error);
     message = std::string("Switch ") + ProfileStoreLabel(request.store) + " account";
   } else if (request.action == ServiceAction::RemoveProfile) {
@@ -568,9 +644,11 @@ void Controller::HandleProfileAction(const ServiceRequest& request) {
   }
   profiles_dirty_ = true;
   RefreshProfiles();
-  if (ok && request.action != ServiceAction::RemoveProfile)
-    model_.ProfileNotice(message, request.action == ServiceAction::AddProfile ? "Restart Playden, then sign in to finish adding this account. Your current account stays saved." : "Restart Playden to finish. Your other accounts stay saved.", false);
-  else if (ok)
+  if (ok && request.action != ServiceAction::RemoveProfile) {
+    StartProfileSession(request.store, target_has_session);
+    profiles_dirty_ = true;
+    RefreshProfiles();
+  } else if (ok)
     model_.ProfileNotice(message, "That saved sign-in was removed from this PS5.", false);
   else
     model_.ProfileNotice(message + " failed", error.empty() ? "Nothing changed." : error, true);
@@ -4412,6 +4490,60 @@ void Controller::TickLicenseChanges() {
   license_refresh_at_.reset();
   library_->Refresh();
 }
+namespace {
+// PlaydenMulti merged friends: each Steam account's friend list is cached
+// (id/name/avatar only, never status/game/lobby, no tokens) while that
+// account is active. Non-active accounts contribute cached friends with an
+// owner badge; their status is never shown as live. No non-active token is
+// used in the background.
+std::string FriendsCachePath(const std::string& root, std::uint64_t account_key) {
+  return root + "/profiles/friends-" + std::to_string(account_key) + ".v1";
+}
+std::string CleanCacheField(std::string value) {
+  for (char& c : value) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+  if (value.size() > 120) value.resize(120);
+  return value;
+}
+void SaveFriendsCache(const std::string& root, std::uint64_t account_key,
+                      const std::vector<steam::FriendView>& friends) {
+  if (root.empty() || account_key == 0) return;
+  const std::string path = FriendsCachePath(root, account_key);
+  const std::string tmp = path + ".tmp";
+  std::FILE* file = std::fopen(tmp.c_str(), "w");
+  if (!file) return;
+  for (const auto& view : friends)
+    if (view.steam_id)
+      std::fprintf(file, "%llu\t%s\t%s\n", static_cast<unsigned long long>(view.steam_id),
+                   CleanCacheField(view.name).c_str(), CleanCacheField(view.avatar_hash).c_str());
+  std::fclose(file);
+  std::rename(tmp.c_str(), path.c_str());
+}
+std::vector<Friend> LoadFriendsCache(const std::string& root, std::uint64_t account_key,
+                                     const std::string& owner_name) {
+  std::vector<Friend> out;
+  if (root.empty() || account_key == 0) return out;
+  std::FILE* file = std::fopen(FriendsCachePath(root, account_key).c_str(), "r");
+  if (!file) return out;
+  char line[512];
+  while (std::fgets(line, sizeof line, file)) {
+    std::string text(line);
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+    const auto t1 = text.find('\t');
+    if (t1 == std::string::npos) continue;
+    const auto t2 = text.find('\t', t1 + 1);
+    Friend person;
+    person.steam_id = std::strtoull(text.substr(0, t1).c_str(), nullptr, 10);
+    if (!person.steam_id) continue;
+    person.name = text.substr(t1 + 1, t2 == std::string::npos ? std::string::npos : t2 - t1 - 1);
+    if (t2 != std::string::npos) person.avatar_hash = text.substr(t2 + 1);
+    person.owner_name = owner_name;
+    person.cached = true;  // persona/app/lobby stay 0: not live
+    out.push_back(std::move(person));
+  }
+  std::fclose(file);
+  return out;
+}
+}  // namespace
 void Controller::TickFriends() {
   if (!friends_) return;
   const auto& account = model_.state().account(Store::kSteam);
@@ -4420,12 +4552,56 @@ void Controller::TickFriends() {
     friends_->Invalidate();
   }
   friends_->SetWanted(established_auth_ == AuthState::SignedIn && !account.id.empty());
-  if (friends_->Revision() == friends_snapshot_.revision) return;
+  // Re-merge when the live list changes OR the saved-account set changes.
+  std::string signature = account.id + "|" + std::to_string(friends_->Revision());
+  for (const auto& profile : model_.state().profiles)
+    if (profile.store == Store::kSteam)
+      signature += "|" + profile.id + ":" + std::to_string(profile.account_key) +
+                   (profile.active ? ":a" : ":s") + profile.display_name;
+  if (signature == friends_merge_signature_) return;
+  friends_merge_signature_ = signature;
   friends_snapshot_ = friends_->Snapshot();
+  const std::uint64_t active_key = std::strtoull(account.id.c_str(), nullptr, 10);
+  std::string active_owner = account.display_name;
+  for (const auto& profile : model_.state().profiles)
+    if (profile.store == Store::kSteam && profile.active) active_owner = profile.display_name;
+  if (friends_snapshot_.connected && active_key) {
+    std::string cache_signature = std::to_string(active_key);
+    for (const auto& view : friends_snapshot_.friends)
+      cache_signature += "|" + std::to_string(view.steam_id) + ":" + view.name;
+    if (cache_signature != friends_cache_signature_) {
+      friends_cache_signature_ = cache_signature;
+      SaveFriendsCache(profile_root_, active_key, friends_snapshot_.friends);
+    }
+  }
   std::vector<Friend> people;
-  people.reserve(friends_snapshot_.friends.size());
-  for (const auto& view : friends_snapshot_.friends)
-    people.push_back({view.steam_id, view.name, view.persona_state, view.app_id, view.game_name, view.lobby_id, view.avatar_hash});
+  std::map<std::uint64_t, std::size_t> seen;
+  for (const auto& view : friends_snapshot_.friends) {
+    if (!view.steam_id || seen.count(view.steam_id)) continue;
+    seen[view.steam_id] = people.size();
+    Friend person{view.steam_id, view.name, view.persona_state, view.app_id,
+                  view.game_name, view.lobby_id, view.avatar_hash};
+    person.owner_name = active_owner;
+    people.push_back(std::move(person));
+  }
+  for (const auto& profile : model_.state().profiles) {
+    if (profile.store != Store::kSteam || profile.active || !profile.has_session ||
+        profile.account_key == 0 || profile.account_key == active_key)
+      continue;
+    for (auto& person : LoadFriendsCache(profile_root_, profile.account_key, profile.display_name)) {
+      const auto found = seen.find(person.steam_id);
+      if (found != seen.end()) {
+        // Dedupe: live entry wins; note the other owner too.
+        auto& kept = people[found->second];
+        if (!person.owner_name.empty() &&
+            kept.owner_name.find(person.owner_name) == std::string::npos)
+          kept.owner_name += kept.owner_name.empty() ? person.owner_name : " + " + person.owner_name;
+        continue;
+      }
+      seen[person.steam_id] = people.size();
+      people.push_back(std::move(person));
+    }
+  }
   model_.UpdateFriends(std::move(people), friends_snapshot_.connected, friends_snapshot_.needs_sign_in);
 }
 void Controller::TickSelfUpdate() {
