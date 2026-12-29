@@ -8865,6 +8865,29 @@ void Simulation::rebuild_view() {
     } else if (!state_.navigation.modals.empty()) {
         const auto& modal = state_.navigation.modals.back();
         view_.title = modal.title;
+        // PlaydenMulti sheets whose text lives in modal.body: the sheet renderer
+        // only draws subtitle/facts, so project the body there or only Cancel shows.
+        if (modal.id == "mods-folder" || modal.id == "storage-saves" ||
+            modal.id.rfind("profiles-", 0) == 0) {
+            view_.subtitle = modal.body;
+            view_.stacked_facts = true;
+            std::size_t pos = 0;
+            while (pos < modal.body.size()) {
+                const auto nl = modal.body.find('\n', pos);
+                const auto line = modal.body.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+                pos = nl == std::string::npos ? modal.body.size() : nl + 1;
+                if (line.empty()) continue;
+                const auto colon = line.find(": ");
+                if (colon != std::string::npos && colon < 40)
+                    view_.facts.push_back({line.substr(0, colon), line.substr(colon + 2)});
+                else if (line.rfind("/data/", 0) == 0 || line.rfind("/mnt/", 0) == 0)
+                    view_.facts.push_back({"Folder", line});
+            }
+            if (!view_.facts.empty()) {
+                const auto nl = modal.body.find('\n');
+                view_.subtitle = modal.body.substr(0, nl);
+            }
+        }
         if (modal.id == "gog-account") view_.subtitle = gog_row_subtitle();
         if (modal.id == "epic-account") view_.subtitle = epic_row_subtitle();
         if (modal.id == "logs") {
@@ -9283,8 +9306,8 @@ void Simulation::rebuild_view() {
                         item.subtitle = remove ? "Deletes only this saved sign-in on this PS5."
                                                : needs_sign_in ? "Tap to sign in and finish adding this account."
                                                : profile.active ? "This is the account Playden is using now."
-                                               : profile.has_session ? "Saved sign-in. Tap to switch; takes effect after you restart Playden."
-                                                                     : "No sign-in saved yet. Tap to switch to it, restart Playden, then sign in.";
+                                               : profile.has_session ? "Saved sign-in. Tap to switch to this account now."
+                                                                     : "No sign-in saved yet. Tap to sign in to this account now.";
                         item.enabled = remove ? !profile.active : (!profile.active || needs_sign_in);
                         item.dangerous = remove;
                     }
@@ -11932,7 +11955,11 @@ void Simulation::rebuild_view() {
             auto& tile = row("friend-" + std::to_string(person->steam_id), RowKind::Action, person->name,
                              joinable ? "friend-join" : game.valid() ? "friend-open" : "");
             const auto [status, tone] = friend_status(*person);
-            tile.subtitle = status;
+            tile.subtitle = person->cached ? "Saved account friend" : status;
+            if (!person->owner_name.empty()) {
+                tile.subtitle += " · via " + person->owner_name;
+                tile.badge = person->owner_name;
+            }
             tile.tone = tone;
             tile.game_id = game;
             // Join only where it can start the game; the sheet says why elsewhere.
@@ -12874,7 +12901,7 @@ void Simulation::normalize_editor() {
     state_.editor.caret = std::min(state_.editor.caret, state_.editor.value.size());
 }
 
-void Simulation::open_sign_in(bool reauthenticate) {
+void Simulation::open_sign_in(bool reauthenticate, bool start_service) {
     const bool password = state_.sign_in_password;
     clear_sign_in_secrets();
     const auto name = state_.sign_in.account_name;
@@ -12886,7 +12913,7 @@ void Simulation::open_sign_in(bool reauthenticate) {
     state_.account().error.clear();
     state_.navigation.route = Route::SignIn;
     state_.navigation.focus_key = password ? (name.empty() ? "signin-account" : "signin-password") : "qr-cancel";
-    if (live()) queue_service_action(reauthenticate ? ServiceAction::Reauthenticate
+    if (live() && start_service) queue_service_action(reauthenticate ? ServiceAction::Reauthenticate
                                      : password ? ServiceAction::UsePassword : ServiceAction::BeginQr);
     else if (!password) scenario("qr-waiting");
 }
@@ -16498,8 +16525,8 @@ void Simulation::activate() {
                              std::string(store_label(store)) + " accounts", state_.navigation.focus_key,
                              std::move(actions), 0, false};
             sheet.body = busy ? "Finish or pause downloads and close the running game before switching accounts."
-                              : "Your current sign-in is saved automatically. Switching or adding an account "
-                                "takes effect after you restart Playden. Only sign in with accounts you own.";
+                              : "Your current sign-in is saved automatically. Add account opens sign-in right away; "
+                                "switching a saved account signs in to it now. Only sign in with accounts you own.";
             open_modal(std::move(sheet));
         } else if (busy) {
             push_notice({"profiles", "Can't switch accounts now", "", false, kLiveNoticeSeconds * 2, true,
@@ -16508,6 +16535,12 @@ void Simulation::activate() {
             const Store store = store_of(action_name.substr(12));
             close_modal();
             if (live()) queue_service_action(ServiceAction::AddProfile, store);
+            // Immediate sign-in prompt: no dead empty slot, no restart. The
+            // controller switches the slot first (queued above), then starts
+            // this store's sign-in; the screen/dialog opens now.
+            if (store == Store::kEpic) open_epic_sign_in();
+            else if (store == Store::kGog) open_gog_sign_in();
+            else open_sign_in(false, false);
         } else {
             const bool remove = action_name.rfind("profile-remove:", 0) == 0;
             const auto rest = action_name.substr(15);
@@ -16519,17 +16552,10 @@ void Simulation::activate() {
                     [&](const LiveProfile& p){ return p.store == store && p.id == slot && p.active && !p.has_session; });
                 close_modal();
                 if (needs_sign_in) {
-                    const auto auth = state_.account(store).authentication;
-                    const bool old_account_live = auth == AuthState::SignedIn || auth == AuthState::Offline;
-                    if (old_account_live) {
-                        // Just added: the previous account is still live in memory. Signing in now would
-                        // fight its session, so the restart really is required first.
-                        push_notice({"profiles", "Restart Playden to sign in", "", false,
-                                     kLiveNoticeSeconds * 2, false,
-                                     "Close and reopen Playden, then tap this account again to sign in. Your other accounts stay saved."});
-                    } else if (store == Store::kEpic) open_epic_sign_in();
+                    if (live()) queue_service_action(ServiceAction::SwitchProfile, store, slot);
+                    if (store == Store::kEpic) open_epic_sign_in();
                     else if (store == Store::kGog) open_gog_sign_in();
-                    else open_sign_in();
+                    else open_sign_in(false, false);
                 } else if (live())
                     queue_service_action(remove ? ServiceAction::RemoveProfile : ServiceAction::SwitchProfile,
                                          store, slot);
