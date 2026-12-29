@@ -9298,8 +9298,11 @@ void Simulation::rebuild_view() {
                 const auto rest = action_key.substr(remove ? 15 : 15);
                 const auto sep = rest.find(':');
                 const auto slot = sep == std::string::npos ? std::string() : rest.substr(sep + 1);
+                const auto row_store = sep == std::string::npos ? Store::kSteam
+                    : rest.substr(0, sep) == "epic" ? Store::kEpic
+                    : rest.substr(0, sep) == "gog" ? Store::kGog : Store::kSteam;
                 for (const auto& profile : state_.profiles)
-                    if (profile.id == slot) {
+                    if (profile.store == row_store && profile.id == slot) {
                         const bool needs_sign_in = profile.active && !profile.has_session;
                         item.title = (remove ? "Remove " : "") + profile.display_name +
                                      (needs_sign_in ? " (new — sign in)" : profile.active ? " (current)" : profile.has_session ? " (saved)" : " (empty)");
@@ -9320,7 +9323,15 @@ void Simulation::rebuild_view() {
                 item.subtitle = other && other->family_shared ? "Shared by a Steam family member." : "Switches this sheet to the " + store + " copy.";
             }
             if (action_key == "mods-folder") {
-                item.subtitle = "Where to put mods for this game.";
+                const auto runtime = state_.runtime_games.find(state_.navigation.selected_game_id);
+                item.subtitle = runtime != state_.runtime_games.end() && !runtime->second.game_folder.empty()
+                    ? runtime->second.game_folder
+                    : "Where to put mods for this game.";
+            }
+            if (action_key == "storage-saves") {
+                const auto* inst = find_installation(state_, state_.navigation.selected_game_id);
+                item.subtitle = inst ? "Installed: " + format_bytes(inst->installed_bytes)
+                                     : "Installed size, drive space and cloud saves.";
             }
             // The Cloud saves choice: under each button, what it does.
             if (modal.saves_game.valid() && (action_key == "cloud-use-cloud" || action_key == "cloud-use-local")) {
