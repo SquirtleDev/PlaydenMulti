@@ -10,9 +10,15 @@ multi-account switching for Steam, Epic and GOG. Same app title `FAKE77031`, sam
   accounts, **Add account…**, and **Remove** for non-active accounts.
 - Your current sign-in is copied (never moved) to Profile 1 on first run. No relogin.
 - Switching saves the current account first (captures rotated tokens), swaps the
-  session file atomically (0600), and takes effect after you restart Playden.
+  session file atomically (0600), and signs in immediately in the same session (Add opens the sign-in prompt;
+  switching a saved account restores it now). No restart, no dead empty slot.
 - Switching is blocked while a game is running or a download is active.
-- Unlimited slots. Only sign in with accounts you own. There is no token
+- Unlimited slots (3+ Steam accounts verified in the profile-store fixture).
+- Friends merge across saved Steam accounts: the active account is live,
+  other accounts contribute cached friends with an owner badge (status is
+  never shown live for a cached account; duplicates dedupe).
+- Mods folder / Storage & saves rows show the real game folder path and
+  installed size/cloud state in their sheets. Only sign in with accounts you own. There is no token
   export/share feature; saved sign-ins stay on this PS5, unencrypted like upstream,
   so more accounts means more to protect — remove slots you don't use.
 - Stock self-update is disabled in this fork so an upstream update can't overwrite
