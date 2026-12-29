@@ -47,4 +47,21 @@ int main(){auto root=fs::canonical(fs::temp_directory_path())/"playden-profile-t
  assert(ps.SetAccountKey(Store::kEpic,"profile-1",424242,&err));
  bool backfilled=false;for(auto&slot:ps.List(Store::kEpic))if(slot.id=="profile-1")backfilled=slot.account_key==424242;
  assert(backfilled);
+ // 3+ Steam accounts: add/sign-in/switch preserves every login, unlimited
+ {
+   auto root3=fs::canonical(fs::temp_directory_path())/"playden-profile-test3";fs::remove_all(root3);fs::create_directories(root3);
+   Write(root3/"session.v1","steam-one");
+   ProfileStore ps3(root3.string());
+   assert(ps3.EnsureMigrated(Store::kSteam,"One",&err));
+   auto second=ps3.AddEmpty(Store::kSteam,&err);assert(ps3.SwitchTo(Store::kSteam,second,&err));
+   assert(!fs::exists(root3/"session.v1"));  // empty slot = sign-in prompt state
+   Write(root3/"session.v1","steam-two");assert(ps3.SnapshotActive(Store::kSteam,second,"Two",&err));
+   auto third=ps3.AddEmpty(Store::kSteam,&err);assert(third!=second);
+   assert(ps3.SwitchTo(Store::kSteam,third,&err));Write(root3/"session.v1","steam-three");
+   assert(ps3.SnapshotActive(Store::kSteam,third,"Three",&err));
+   assert(ps3.List(Store::kSteam).size()==3);
+   assert(ps3.SwitchTo(Store::kSteam,"profile-1",&err));assert(Read(root3/"session.v1")=="steam-one");
+   assert(ps3.SwitchTo(Store::kSteam,second,&err));assert(Read(root3/"session.v1")=="steam-two");
+   assert(ps3.SwitchTo(Store::kSteam,third,&err));assert(Read(root3/"session.v1")=="steam-three");
+ }
  std::printf("profile_store ok\n");return 0;}
