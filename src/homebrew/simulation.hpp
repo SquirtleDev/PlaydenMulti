@@ -703,6 +703,8 @@ struct Friend {
     std::string game_name;            // a non-Steam game's name
     std::uint64_t lobby_id = 0;       // the lobby they are in, 0 for none
     std::string avatar_hash;          // 40 lowercase hex digits, or empty for none
+    std::string owner_name;           // PlaydenMulti: saved account this friend belongs to (badge)
+    bool cached = false;              // from a non-active account's cache: status/game are not live
     bool operator==(const Friend&) const = default;
 };
 enum class SavesJobKind { None, QuickCheck, SyncAll };
@@ -2652,7 +2654,7 @@ private:
     void open_details_from_queue(GameId id);
     void start_editor(std::string purpose, std::string value, bool secret = false);
     // Sign-in screen: opened in the remembered method, its actions, and the form's secrets wiped.
-    void open_sign_in(bool reauthenticate = false);
+    void open_sign_in(bool reauthenticate = false, bool start_service = true);
     bool sign_in_action(const std::string& action_name);
     void submit_fixture_sign_in();
     void clear_sign_in_secrets();
