@@ -200,6 +200,7 @@ class Controller {
   void SignOut(bool switch_account);
   void RefreshProfiles();
   void HandleProfileAction(const ServiceRequest& request);
+  void StartProfileSession(Store store, bool has_session);  // immediate sign-in/restore after slot switch
   std::string profile_root_;
   bool profiles_dirty_ = true;
   bool merged_once_ = false;  // merged all-accounts library loaded at least once this run
@@ -289,6 +290,8 @@ class Controller {
   steam::FriendsService* friends_ = nullptr;
   steam::FriendsSnapshot friends_snapshot_;
   std::string friends_account_;
+  std::string friends_merge_signature_;
+  std::string friends_cache_signature_;
   std::function<void(const std::string&)> shutdown_log_;
   std::function<void(const std::string&)> persistence_log_;
   std::function<void(bool)> stay_signed_in_;
