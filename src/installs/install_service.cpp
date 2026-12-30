@@ -134,7 +134,7 @@ std::vector<CompletedDownload> AllCompletedDownloads(const std::vector<Installed
                                                                                           dismissed.end());
   for (const auto& game : installed) {
     if (game.finished_at <= 0 || game.finished_at > now || now - game.finished_at > kCompletedDays * 24 * 60 * 60) continue;
-    if (dismissed_set.contains({game.id, game.finished_at})) continue;
+    if (dismissed_set.count({game.id, game.finished_at}) != 0) continue;
     completed.push_back({game.id, game.install_bytes, game.volume_id, game.finished_at, game.update_bytes, game.updated});
   }
   std::stable_sort(completed.begin(), completed.end(), [](const CompletedDownload& left, const CompletedDownload& right) {
