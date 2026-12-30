@@ -51,7 +51,7 @@ enum class ModelMode { Simulation, Live };
 // secrets, which the controller takes with TakeSignInCredentials and TakeGuardCode.
 enum class ServiceAction { BeginQr, CancelQr, SignOut, SwitchAccount, RefreshLibrary, Reauthenticate,
                            UsePassword, UseQr, BeginPassword, SubmitCode, StaySignedIn,
-                           AddProfile, SwitchProfile, RemoveProfile };
+                           AddProfile, SwitchProfile, RemoveProfile, ResyncAllAccounts, ResyncAccount };
 // A service action for one store's account. The sign-in actions (QR, password, Steam Guard code) are Steam's.
 struct ServiceRequest {
     ServiceAction action = ServiceAction::BeginQr;
@@ -1497,6 +1497,9 @@ public:
     // Drop merged games whose owner slot is gone or became active (stale-owner cleanup
     // before each re-merge; active account's own games are never touched).
     void PruneMergedLibrary(const std::vector<std::pair<Store, std::string>>& valid_owners);
+    // Replace one owner's merged games with a fresh snapshot (empty clears stale games).
+    void ReplaceMergedLibrary(Store store, std::vector<playden::GameSummary> games,
+                              std::string owner_slot, std::string owner_name);
     // After a switch+restart: open the pending merged game (Play if installed, else Install sheet).
     bool OpenPendingGame(const std::string& game_key);
     void ProfileNotice(const std::string& message, const std::string& detail, bool failure);
