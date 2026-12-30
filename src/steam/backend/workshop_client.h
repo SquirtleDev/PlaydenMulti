@@ -111,4 +111,39 @@ inline constexpr char kPublishedFileDetailsMethod[] = "PublishedFile.GetDetails#
 std::vector<std::uint8_t> PublishedFileDetailsRequest(std::uint64_t id);
 std::optional<WorkshopItem> ParsePublishedFileDetails(const std::vector<std::uint8_t>& reply, std::uint64_t id);
 
+// PlaydenMulti: browse/search a game's Workshop and subscribe/unsubscribe in-app.
+// PublishedFile.QueryFiles#1 (query_type RankedByTrend for browse, RankedByTextSearch
+// with search_text for search; filetype 0 = items) and PublishedFile.Subscribe#1 /
+// Unsubscribe#1. Field numbers from steammessages_publishedfile.steamclient.proto.
+inline constexpr std::uint32_t kWorkshopBrowsePageSize = 30;
+inline constexpr std::size_t kWorkshopSearchBytes = 128;
+
+struct WorkshopBrowse {
+  CmError error = CmError::kProtocol;
+  int eresult = 0;
+  std::vector<WorkshopItem> items;  // unique IDs, Steam's order, banned/other-app/other-type left out
+  std::uint32_t total = 0;
+  std::uint32_t page = 1;
+  bool ok() const { return error == CmError::kNone; }
+};
+
+// One page (1-based). Empty `search` browses most-subscribed/trending; otherwise text search.
+std::vector<std::uint8_t> WorkshopBrowseRequest(std::uint32_t app_id, std::uint32_t page, const std::string& search);
+std::optional<std::vector<WorkshopItem>> ParseWorkshopBrowse(const std::vector<std::uint8_t>& reply,
+                                                             std::uint32_t app_id, std::uint32_t* total = nullptr);
+WorkshopBrowse FetchWorkshopBrowse(const WorkshopSessionRunner& run, std::uint32_t app_id, std::uint32_t page,
+                                   const std::string& search, const std::atomic<bool>& cancel,
+                                   const WorkshopLog& log = {});
+WorkshopBrowse FetchWorkshopBrowse(CmClient& client, const StoredSession& session, std::uint32_t app_id,
+                                   std::uint32_t page, const std::string& search,
+                                   const std::atomic<bool>& cancel, const WorkshopLog& log = {});
+
+// Subscribe (true) or unsubscribe (false) one item for `app_id` on the session's account.
+std::vector<std::uint8_t> WorkshopSubscribeRequest(std::uint64_t item_id, std::uint32_t app_id);
+CmError SetWorkshopSubscribed(const WorkshopSessionRunner& run, std::uint32_t app_id, std::uint64_t item_id,
+                              bool subscribed, int* eresult, const WorkshopLog& log = {});
+CmError SetWorkshopSubscribed(CmClient& client, const StoredSession& session, std::uint32_t app_id,
+                              std::uint64_t item_id, bool subscribed, int* eresult,
+                              const std::atomic<bool>& cancel, const WorkshopLog& log = {});
+
 }  // namespace playden::steam

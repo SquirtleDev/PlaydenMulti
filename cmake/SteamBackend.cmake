@@ -173,6 +173,7 @@ add_library(playden_steam_cm STATIC
     "${CMAKE_SOURCE_DIR}/src/steam/backend/app_names.cpp"
     "${CMAKE_SOURCE_DIR}/src/steam/backend/entitled_library.cpp"
     "${CMAKE_SOURCE_DIR}/src/steam/backend/family_groups.cpp"
+    "${CMAKE_SOURCE_DIR}/src/steam/backend/social_store.cpp"
     "${CMAKE_SOURCE_DIR}/src/steam/backend/cm_app_details.cpp"
     "${CMAKE_SOURCE_DIR}/src/steam/backend/cdn_client.cpp"
     "${CMAKE_SOURCE_DIR}/src/steam/backend/download_server_source.cpp"
@@ -268,6 +269,9 @@ function(playden_register_steam_backend_tests)
     add_test(NAME steam_collections COMMAND steam_collections_test)
 
     # Steam Workshop items (#856): the subscription list's request and parser, with canned answers.
+    add_executable(social_store_test "${CMAKE_SOURCE_DIR}/tests/social_store_test.cpp")
+    target_link_libraries(social_store_test PRIVATE playden_steam_cm)
+    add_test(NAME social_store COMMAND social_store_test)
     add_executable(workshop_client_test "${CMAKE_SOURCE_DIR}/tests/workshop_client_test.cpp")
     target_link_libraries(workshop_client_test PRIVATE playden_steam_cm)
     add_test(NAME workshop_client COMMAND workshop_client_test)

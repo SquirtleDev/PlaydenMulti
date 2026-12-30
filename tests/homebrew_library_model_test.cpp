@@ -989,7 +989,7 @@ void live_workshop_items() {
     activate(model, "workshop-items");
     check(model.view().surface == "workshop-items" && model.view().title == "Workshop items", "the row opens the sheet");
     check(has_row(model, "workshop-loading") && !has_row(model, "workshop-apply"), "the sheet waits for the listing");
-    check((model.TakeWorkshopRequests() == std::vector<playden::GameId>{SteamId(42)}), "opening asks for the game's items");
+    check((model.TakeWorkshopRequests() == std::vector<WorkshopRequest>{{SteamId(42), ""}}), "opening asks for the game's items");
     check(model.TakeWorkshopRequests().empty(), "once");
 
     // Steam out of reach: the sentence, and Try again asks again.
@@ -1007,8 +1007,21 @@ void live_workshop_items() {
     empty.game_id = SteamId(42);
     model.UpdateWorkshopItems(empty);
     check(has_row(model, "workshop-empty") &&
-              model.view().subtitle == "Subscribe to items on the Steam website or in the Steam app, then open this again.",
+              model.view().subtitle == "Browse Workshop to subscribe to items.",
           "no subscriptions says where to subscribe");
+
+    // Browse Workshop opens the browse sheet (fixture items in this model).
+    check(has_row(model, "workshop-browse"), "empty sheet offers Browse Workshop");
+    activate(model, "workshop-browse");
+    check(model.view().surface == "workshop-browse" && has_row(model, "workshop-search") &&
+              has_row(model, "workshop-browse-item-3100000101"),
+          "browse sheet lists Workshop items");
+    row = find_row(model, "workshop-browse-item-3100000101");
+    check(row && row->kind == RowKind::Toggle && !row->selected, "browse item starts unsubscribed");
+    activate(model, "workshop-browse-item-3100000101");
+    row = find_row(model, "workshop-browse-item-3100000101");
+    check(row && row->selected, "tapping a browse item subscribes it");
+    model.action("circle");
 
     // An item in each state; 900 was turned off before and isn't listed any more (past a cut-short list).
     using A = WorkshopItemAction;

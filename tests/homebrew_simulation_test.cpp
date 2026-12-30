@@ -4998,6 +4998,63 @@ void friends_tab_join_and_invite(const std::filesystem::path& fixtures, const st
               std::count(launches[playden::GameId::Steam(900009)].invites.begin(), launches[playden::GameId::Steam(900009)].invites.end(), kKofi) &&
               std::count(launches[playden::GameId::Steam(900009)].invites.begin(), launches[playden::GameId::Steam(900009)].invites.end(), kJun),
           "FR Play and invite passes the two friends");
+    // PlaydenMulti Steam friends menu on the game page: Join, Invite, Add in one controller sheet.
+    simulation.action("details:900009");
+    check(has_row(simulation, "details-friends-menu"), "FR the game page has the Steam friends menu row");
+    simulation.action("focus:details-friends-menu");
+    simulation.action("cross");
+    check(!simulation.state().navigation.modals.empty() && simulation.state().navigation.modals.back().id == "friends-menu",
+          "FR Steam friends opens its sheet");
+    check(has_row(simulation, "friends-join-" + std::to_string(kMara)) && has_row(simulation, "invite-friends") &&
+              has_row(simulation, "friends-add"),
+          "FR the friends menu offers Join, Invite and Add friend");
+    simulation.action("focus:friends-join-" + std::to_string(kMara));
+    simulation.action("cross");
+    check(simulation.state().navigation.modals.back().id == "join-lobby", "FR Join from the menu opens the join sheet");
+    simulation.action("circle");
+    simulation.action("focus:friends-add");
+    simulation.action("cross");
+    check(simulation.state().navigation.route == Route::Friends && simulation.state().navigation.friends_filter == 3,
+          "FR Add friend from the menu opens Friends > Add friend");
+    // PlaydenMulti Family / Store / News / Achievements / Community / Chat sheets (fixture data).
+    simulation.action("details:900009");
+    simulation.action("focus:details-friends-menu");
+    simulation.action("cross");
+    check(has_row(simulation, "family-open") && has_row(simulation, "store-open") && has_row(simulation, "news-open") &&
+              has_row(simulation, "achievements-open") && has_row(simulation, "community-open") && has_row(simulation, "chat-open"),
+          "FR friends menu offers Family, Store, News, Achievements, Community, Chat");
+    simulation.action("focus:family-open");
+    simulation.action("cross");
+    check(simulation.state().navigation.modals.back().id == "steam-family" && has_row(simulation, "family-shared") &&
+              has_row(simulation, "family-invite"),
+          "FR Steam Family sheet lists shared library and invite");
+    simulation.action("focus:family-shared");
+    simulation.action("cross");
+    check(has_row(simulation, "family-shared-900009"), "FR shared library lists shared games");
+    simulation.action("circle");
+    simulation.action("circle");
+    simulation.action("focus:store-open");
+    simulation.action("cross");
+    check(simulation.state().navigation.modals.back().id == "steam-store" && has_row(simulation, "store-game-900009") &&
+              has_row(simulation, "store-wishlist") && has_row(simulation, "store-search"),
+          "FR Steam Store sheet lists specials with search and wishlist");
+    simulation.action("focus:store-game-900009");
+    simulation.action("cross");
+    check(has_row(simulation, "store-buy-qr") && has_row(simulation, "store-cart-qr"),
+          "FR store game checkout is external QR, no fake purchase");
+    simulation.action("circle");
+    simulation.action("circle");
+    simulation.action("focus:news-open");
+    simulation.action("cross");
+    check(has_row(simulation, "news-item-0"), "FR News sheet lists game news");
+    simulation.action("circle");
+    simulation.action("focus:achievements-open");
+    simulation.action("cross");
+    check(has_row(simulation, "ach-item-0"), "FR Achievements sheet lists achievements");
+    simulation.action("circle");
+    simulation.action("focus:chat-open");
+    simulation.action("cross");
+    check(has_row(simulation, "chat-qr"), "FR Chat is honest external QR");
     playden::runtime::SetOnlineSteamEnabled(false);
 }
 

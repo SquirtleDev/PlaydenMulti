@@ -22,12 +22,32 @@ multi-account switching for Steam, Epic and GOG. Same app title `FAKE77031`, sam
   account. Playing an installed game still uses the active account.
 - Unlimited slots (3+ Steam accounts verified in the profile-store fixture).
 - Library: **All** is the merged library of every saved account (the default). With two or
-  more saved accounts the Library rail also lists each account (Steam/Epic/GOG) with its game
+  more saved accounts the Library rail also lists each account grouped by store (Steam, then
+  Epic, then GOG; active account first, then by name) with store + active label and game
   count; choosing one browses only that account's games (a game two accounts own shows under
   both). Search always covers every account, whatever account is being browsed.
 - Friends merge across saved Steam accounts: the active account is live,
   other accounts contribute cached friends with an owner badge (status is
-  never shown live for a cached account; duplicates dedupe).
+  never shown live for a cached account; duplicates dedupe). Every Steam game
+  page has a **Steam friends…** menu (controller): Join a friend's lobby for
+  that game, Invite friends, Accept incoming requests (on the account they
+  were sent to), and Add friend. Playden is a separate title, so there is no
+  true in-game overlay while a game runs — the menu lives on the game page
+  and the Friends tab.
+- Steam Workshop: game page › **Workshop items…** lists subscribed items with
+  enable/disable toggles and Apply (download/update/delete). **Browse Workshop…**
+  searches/browses the game's Workshop (most subscribed, text search, more pages);
+  tapping an item subscribes/unsubscribes it on the account that owns the game
+  (owner account when it isn't the active one, no switching) and queues the
+  download/removal with that account. Legacy UGC items are listed but can't download.
+- Steam Families + Store + News + Achievements + Community + Chat: game page ›
+  **Steam friends…** also opens **Steam Family…** (create, invite friends, accept
+  invites, remove/cancel, rename, leave/delete, shared-library list; Steam may
+  ask for Guard/email confirmation), **Steam Store…** (specials/sales, search,
+  prices, wishlist with prices; buying/cart/wishlist changes are phone-QR to
+  Steam — Playden never takes payment or fakes purchases), **News…**,
+  **Achievements…**, **Community…** (hub QR) and **Steam Chat…** (phone QR; no
+  chat client in Playden). No cloud-save changes in this work.
 - Mods folder / Storage & saves rows show the real game folder path and
   installed size/cloud state in their sheets. Only sign in with accounts you own. There is no token
   export/share feature; saved sign-ins stay on this PS5, unencrypted like upstream,

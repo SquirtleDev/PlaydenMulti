@@ -36,6 +36,7 @@
 
 namespace playden::steam {
 class WorkshopListingService;
+class SocialStoreService;
 }
 
 namespace playden::homebrew {
@@ -115,6 +116,7 @@ class Controller {
   // Workshop items (#856): the sheet's listings are read on the service's worker; only plain values (titles, sizes,
   // what a sync would do) reach the UI. Unset: the sheet says Playden can't list them here.
   void SetWorkshopListing(steam::WorkshopListingService* listing) { workshop_listing_ = listing; }
+  void SetSocialStore(steam::SocialStoreService* social) { social_store_ = social; }
   // Steam friends (online-steam only; otherwise never set): wanted while signed in. The latest snapshot is
   // kept here for the UI; no credentials are in it.
   void SetFriends(steam::FriendsService* friends) { friends_ = friends; }
@@ -272,7 +274,9 @@ class Controller {
   void TickInstalls();
   void TickDownloadServers();
   void TickWorkshop();
+  void TickSocial();
   steam::WorkshopListingService* workshop_listing_ = nullptr;
+  steam::SocialStoreService* social_store_ = nullptr;
   std::uint64_t workshop_generation_ = 0;  // the account generation the service last had
   bool DownloadServerTestAllowed() const;
   steam::DownloadServerService* download_servers_ = nullptr;

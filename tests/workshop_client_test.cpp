@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <map>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -428,6 +429,84 @@ void TestLegacyCountedOnce() {
   CHECK(line.find(" legacy=1 ") != std::string::npos);
 }
 
+// PlaydenMulti browse/search + subscribe: QueryFiles request shape, filtering, and the
+// Subscribe/Unsubscribe calls (method names and body), through a fake session.
+void TestBrowseAndSubscribe() {
+  // Browse request: query_type 9, page, numperpage, creator+consumer app, no search_text.
+  {
+    const auto browse_body = WorkshopBrowseRequest(kApp, 2, "");
+    proto::Reader reader(browse_body);
+    std::map<std::uint32_t, std::uint64_t> fields;
+    proto::Field field;
+    while (reader.Next(&field)) if (field.wire_type == proto::WireType::kVarint) fields[field.number] = field.value;
+    CHECK(reader.ok());
+    CHECK(fields[1] == 9 && fields[2] == 2 && fields[3] == kWorkshopBrowsePageSize);
+    CHECK(fields[4] == kApp && fields[5] == kApp && fields[12] == 0 && fields[37] == 1);
+    CHECK(fields.count(11) == 0);
+  }
+  // Search request: query_type 12 and sanitised search_text.
+  {
+    const auto search_body = WorkshopBrowseRequest(kApp, 1, "cool\x01 mods");
+    proto::Reader reader(search_body);
+    proto::Field field;
+    bool saw_type = false, saw_text = false;
+    while (reader.Next(&field)) {
+      if (field.number == 1) saw_type = field.value == 12;
+      if (field.number == 11) saw_text = field.AsString() == "cool mods";
+    }
+    CHECK(saw_type && saw_text);
+  }
+  // Parse: total + details in field 2; banned, other-app, collection and duplicate left out.
+  {
+    Detail good; good.id = 41; good.title = "Good Mod";
+    Detail banned; banned.id = 42; banned.banned = true;
+    Detail other; other.id = 43; other.consumer = 440;
+    Detail collection; collection.id = 44; collection.file_type = 2;
+    proto::Writer reply(8u << 20);
+    reply.AddVarint(1, 1234);
+    for (const auto& detail : {good, banned, other, collection, good}) reply.AddMessage(2, DetailMessage(detail));
+    reply.AddString(3, "cursor");
+    std::uint32_t total = 0;
+    const auto items = ParseWorkshopBrowse(reply.bytes(), kApp, &total);
+    CHECK(items && items->size() == 1 && (*items)[0].id == 41 && total == 1234);
+    CHECK(!ParseWorkshopBrowse(std::vector<std::uint8_t>{0xff, 0xff}, kApp));
+  }
+  // Fetch + subscribe/unsubscribe through a fake session: exact methods, no fallback.
+  {
+    std::vector<std::string> methods;
+    const WorkshopSessionRunner run = [&](const auto& work) {
+      return work([&](const std::string& method, const std::vector<std::uint8_t>& body,
+                      std::vector<std::uint8_t>* reply, int* eresult) {
+        methods.push_back(method);
+        *eresult = 1;
+        if (method == "PublishedFile.QueryFiles#1") {
+          Detail good; good.id = 51;
+          proto::Writer page(8u << 20);
+          page.AddVarint(1, 1);
+          page.AddMessage(2, DetailMessage(good));
+          *reply = page.bytes();
+        } else {
+          proto::Reader reader(body);
+          std::map<std::uint32_t, std::uint64_t> fields;
+          proto::Field field;
+          while (reader.Next(&field)) fields[field.number] = field.value;
+          CHECK(fields[1] == 51 && fields[3] == kApp);
+        }
+        return CmError::kNone;
+      }, 76561190000000001ull);
+    };
+    std::atomic<bool> cancel{false};
+    const auto browse = FetchWorkshopBrowse(run, kApp, 1, "", cancel);
+    CHECK(browse.ok() && browse.items.size() == 1 && browse.total == 1);
+    int eresult = 0;
+    CHECK(SetWorkshopSubscribed(run, kApp, 51, true, &eresult) == CmError::kNone && eresult == 1);
+    CHECK(SetWorkshopSubscribed(run, kApp, 51, false, &eresult) == CmError::kNone);
+    CHECK(SetWorkshopSubscribed(run, kApp, 0, true, &eresult) == CmError::kProtocol);
+    CHECK(methods.size() == 3 && methods[1] == "PublishedFile.Subscribe#1" &&
+          methods[2] == "PublishedFile.Unsubscribe#1");
+  }
+}
+
 int main() {
   TestRequest();
   TestParse();
@@ -437,6 +516,7 @@ int main() {
   TestWorkshopDepot();
   TestLegacyUgc();
   TestLegacyCountedOnce();
+  TestBrowseAndSubscribe();
   if (failures) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
     return 1;

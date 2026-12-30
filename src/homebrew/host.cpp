@@ -36,6 +36,7 @@
 #include "steam/backend/entitled_library.h"
 #include "steam/backend/steam_install_runner.h"
 #include "steam/backend/workshop_listing_service.h"
+#include "steam/backend/social_store.h"
 #include "steam/backend/steam_cloud_runner.h"
 #include "steam/backend/library_client.h"
 #include "steam/local_session_repository.h"
@@ -518,6 +519,8 @@ int main(int argc, char** argv) {
     // The Workshop items sheet's listings (#856). The Mac has no bottles: every listing says so.
     std::unique_ptr<playden::LocalSessionRepository> workshop_sessions;
     std::unique_ptr<playden::steam::WorkshopListingService> workshop_listing;
+    std::unique_ptr<playden::steam::HttpClient> social_http;
+    std::unique_ptr<playden::steam::SocialStoreService> social_store;
     // Steam friends, online-steam only.
     std::unique_ptr<playden::steam::CmClient> friends_cm;
     std::unique_ptr<playden::steam::CmClient> add_friend_cm;
@@ -875,10 +878,54 @@ int main(int argc, char** argv) {
         {
             playden::steam::WorkshopListingConfig workshop_config;
             workshop_config.bottle = [](std::uint32_t) -> std::optional<std::string> { return std::nullopt; };
+            // PlaydenMulti Workshop browse/subscribe (owner account over its own CM client).
+            workshop_config.slot_session = [root = options->data_directory.string()](
+                                              const std::string& slot_id) -> std::optional<playden::StoredSession> {
+                if (slot_id.empty() || slot_id.size() > 64 ||
+                    slot_id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
+                    return std::nullopt;
+                playden::LocalSessionRepository repo(root + "/profiles/steam/" + slot_id);
+                auto loaded = repo.Load();
+                if (loaded.ok() && loaded.value()) return *loaded.value();
+                return std::nullopt;
+            };
+            workshop_config.browse = [this, log_directory](const playden::StoredSession& session, std::uint32_t app,
+                                                           std::uint32_t page, const std::string& search,
+                                                           const std::atomic<bool>& cancel, bool owner) {
+                return playden::steam::FetchWorkshopBrowse(owner && owner_cm ? *owner_cm : *install_cm, session, app,
+                                                           page, search, cancel,
+                                                           [log_directory](const std::string& line) {
+                                                               playden::app::AppendLogLine(log_directory, "install.log", line);
+                                                           });
+            };
+            workshop_config.subscribe = [this, log_directory](const playden::StoredSession& session, std::uint32_t app,
+                                                              std::uint64_t item, bool subscribed,
+                                                              const std::atomic<bool>& cancel, bool owner) {
+                int eresult = 0;
+                return playden::steam::SetWorkshopSubscribed(owner && owner_cm ? *owner_cm : *install_cm, session, app,
+                                                             item, subscribed, &eresult, cancel,
+                                                             [log_directory](const std::string& line) {
+                                                                 playden::app::AppendLogLine(log_directory, "install.log", line);
+                                                             });
+            };
             workshop_config.log = [log_directory](const std::string& line) {
                 playden::app::AppendLogLine(log_directory, "install.log", line);
             };
             workshop_listing = std::make_unique<playden::steam::WorkshopListingService>(*workshop_sessions, std::move(workshop_config));
+            social_http = std::make_unique<playden::steam::HttpClient>(PLAYDEN_HOMEBREW_CA_BUNDLE);
+            playden::steam::SocialStoreService::Config social_config;
+            social_config.session = [this]() -> std::optional<playden::StoredSession> {
+                auto loaded = workshop_sessions->Load();
+                if (loaded.ok() && loaded.value()) return *loaded.value();
+                return std::nullopt;
+            };
+            social_config.perform = [this](const playden::steam::HttpRequest& request, const std::atomic<bool>& cancel) {
+                return social_http->Perform(request, cancel);
+            };
+            social_config.log = [log_directory](const std::string& line) {
+                playden::app::AppendLogLine(log_directory, "install.log", line);
+            };
+            social_store = std::make_unique<playden::steam::SocialStoreService>(std::move(social_config));
         }
         servers->SetLog([log_directory](std::uint32_t app, const char* step, const char* category, const char* detail) {
             char line[640];
@@ -964,6 +1011,7 @@ int main(int argc, char** argv) {
         services->SetLocalLibrary(local);
         services->SetDownloadServers(servers.get());
         services->SetWorkshopListing(workshop_listing.get());
+        services->SetSocialStore(social_store.get());
         if (gog) gog->Attach(*services);
         services->SetFriends(friends.get());
         {
@@ -1223,6 +1271,7 @@ int main(int argc, char** argv) {
     // `installs`): its copy runner's change callback calls into the Local store. Explicit here, so
     // it doesn't rest on the controller's shutdown or on declaration order.
     if (servers) servers->Shutdown();
+    if (social_store) social_store->Shutdown();
     if (workshop_listing) workshop_listing->Shutdown();
     if (installs) installs->Shutdown();
     if (copy_runner) copy_runner->SetChanged({});

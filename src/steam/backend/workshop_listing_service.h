@@ -57,12 +57,39 @@ struct WorkshopListing {
 WorkshopListing ListWorkshopItems(std::uint32_t app_id, const std::string& prefix,
                                   const WorkshopSubscriptions& subscriptions);
 
+// PlaydenMulti browse/search result and subscribe/unsubscribe outcome, plain values for the UI.
+struct WorkshopBrowseResult {
+  std::uint32_t app_id = 0;
+  WorkshopListingError error = WorkshopListingError::kNone;
+  std::vector<WorkshopItem> items;
+  std::uint32_t total = 0;
+  std::uint32_t page = 1;
+  std::string search;
+};
+struct WorkshopSubscribeResult {
+  std::uint32_t app_id = 0;
+  std::uint64_t item_id = 0;
+  bool subscribed = false;
+  WorkshopListingError error = WorkshopListingError::kNone;
+};
+
 struct WorkshopListingConfig {
   // The game's bottle (its prefix folder, as this process reaches it); none while the game has none.
   std::function<std::optional<std::string>(std::uint32_t app)> bottle;
   // The player's subscriptions over Steam (FetchWorkshopSubscriptions).
-  std::function<WorkshopSubscriptions(const StoredSession& session, std::uint32_t app, const std::atomic<bool>& cancel)>
+  std::function<WorkshopSubscriptions(const StoredSession& session, std::uint32_t app, const std::atomic<bool>& cancel, bool owner)>
       subscriptions;
+  // PlaydenMulti: a saved non-active account's session (read-only) by slot id. When a
+  // request names an owner slot, only this session is used; missing means kNoSession,
+  // never a silent fall back to the active account.
+  std::function<std::optional<StoredSession>(const std::string& slot_id)> slot_session;
+  // PlaydenMulti browse/search and subscribe/unsubscribe over Steam.
+  std::function<WorkshopBrowse(const StoredSession& session, std::uint32_t app, std::uint32_t page,
+                               const std::string& search, const std::atomic<bool>& cancel, bool owner)>
+      browse;
+  std::function<CmError(const StoredSession& session, std::uint32_t app, std::uint64_t item, bool subscribed,
+                        const std::atomic<bool>& cancel, bool owner)>
+      subscribe;
   // Optional: counts and kinds only, never IDs, titles or paths.
   std::function<void(const std::string&)> log;
 };
@@ -78,10 +105,15 @@ class WorkshopListingService {
   ~WorkshopListingService();
   WorkshopListingService(const WorkshopListingService&) = delete;
   WorkshopListingService& operator=(const WorkshopListingService&) = delete;
-  void Request(std::uint32_t app_id);
+  // `owner_slot`: the saved account that owns the game when it isn't the active one.
+  void Request(std::uint32_t app_id, std::string owner_slot = {});
+  void RequestBrowse(std::uint32_t app_id, std::string owner_slot, std::string search, std::uint32_t page = 1);
+  void RequestSubscribe(std::uint32_t app_id, std::string owner_slot, std::uint64_t item_id, bool subscribed);
   // The account changed: a running listing is canceled and nothing asked before reaches Pump.
   void Invalidate();
   std::vector<WorkshopListing> Pump();
+  std::vector<WorkshopBrowseResult> PumpBrowse();
+  std::vector<WorkshopSubscribeResult> PumpSubscribe();
   void Shutdown();
 
  private:
@@ -90,8 +122,19 @@ class WorkshopListingService {
   WorkshopListingConfig config_;
   std::mutex mutex_;
   std::condition_variable wake_;
-  std::deque<std::uint32_t> pending_;
+  struct Job {
+    enum class Kind { kListing, kBrowse, kSubscribe } kind = Kind::kListing;
+    std::uint32_t app_id = 0;
+    std::string owner_slot;
+    std::string search;
+    std::uint32_t page = 1;
+    std::uint64_t item_id = 0;
+    bool subscribed = false;
+  };
+  std::deque<Job> pending_;
   std::vector<WorkshopListing> done_;
+  std::vector<WorkshopBrowseResult> done_browse_;
+  std::vector<WorkshopSubscribeResult> done_subscribe_;
   std::uint64_t generation_ = 0;
   bool stopping_ = false;
   std::atomic<bool> cancel_{false};

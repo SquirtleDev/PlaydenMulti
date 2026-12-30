@@ -112,14 +112,51 @@ WorkshopListingService::WorkshopListingService(SessionRepository& sessions, Work
 
 WorkshopListingService::~WorkshopListingService() { Shutdown(); }
 
-void WorkshopListingService::Request(std::uint32_t app_id) {
+void WorkshopListingService::Request(std::uint32_t app_id, std::string owner_slot) {
+  Job job;
+  job.kind = Job::Kind::kListing;
+  job.app_id = app_id;
+  job.owner_slot = std::move(owner_slot);
   std::lock_guard<std::mutex> lock(mutex_);
   if (stopping_ || app_id == 0) return;
   // A game the job asked for in the background doesn't push out the one the open sheet waits for.
-  if (std::find(pending_.begin(), pending_.end(), app_id) == pending_.end()) {
+  const bool waiting = std::any_of(pending_.begin(), pending_.end(), [&](const Job& other) {
+    return other.kind == Job::Kind::kListing && other.app_id == app_id;
+  });
+  if (!waiting) {
     if (pending_.size() >= kWorkshopListingMaxPending) pending_.pop_front();
-    pending_.push_back(app_id);
+    pending_.push_back(std::move(job));
   }
+  wake_.notify_all();
+}
+
+void WorkshopListingService::RequestBrowse(std::uint32_t app_id, std::string owner_slot, std::string search,
+                                           std::uint32_t page) {
+  Job job;
+  job.kind = Job::Kind::kBrowse;
+  job.app_id = app_id;
+  job.owner_slot = std::move(owner_slot);
+  job.search = SanitiseWorkshopText(search, kWorkshopSearchBytes);
+  job.page = page == 0 ? 1 : page;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (stopping_ || app_id == 0) return;
+  if (pending_.size() >= kWorkshopListingMaxPending) pending_.pop_front();
+  pending_.push_back(std::move(job));
+  wake_.notify_all();
+}
+
+void WorkshopListingService::RequestSubscribe(std::uint32_t app_id, std::string owner_slot, std::uint64_t item_id,
+                                              bool subscribed) {
+  Job job;
+  job.kind = Job::Kind::kSubscribe;
+  job.app_id = app_id;
+  job.owner_slot = std::move(owner_slot);
+  job.item_id = item_id;
+  job.subscribed = subscribed;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (stopping_ || app_id == 0 || item_id == 0) return;
+  if (pending_.size() >= kWorkshopListingMaxPending) pending_.pop_front();
+  pending_.push_back(std::move(job));
   wake_.notify_all();
 }
 
@@ -128,6 +165,8 @@ void WorkshopListingService::Invalidate() {
   ++generation_;
   pending_.clear();
   done_.clear();
+  done_browse_.clear();
+  done_subscribe_.clear();
   cancel_.store(true);
 }
 
@@ -135,6 +174,20 @@ std::vector<WorkshopListing> WorkshopListingService::Pump() {
   std::lock_guard<std::mutex> lock(mutex_);
   std::vector<WorkshopListing> done;
   done.swap(done_);
+  return done;
+}
+
+std::vector<WorkshopBrowseResult> WorkshopListingService::PumpBrowse() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<WorkshopBrowseResult> done;
+  done.swap(done_browse_);
+  return done;
+}
+
+std::vector<WorkshopSubscribeResult> WorkshopListingService::PumpSubscribe() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<WorkshopSubscribeResult> done;
+  done.swap(done_subscribe_);
   return done;
 }
 
@@ -148,43 +201,108 @@ void WorkshopListingService::Shutdown() {
   if (worker_.joinable()) worker_.join();
 }
 
+namespace {
+WorkshopListingError MapError(CmError error) {
+  switch (error) {
+    case CmError::kNone: return WorkshopListingError::kNone;
+    case CmError::kNoSession: return WorkshopListingError::kNoSession;
+    case CmError::kNetwork:
+    case CmError::kTimeout: return WorkshopListingError::kNetwork;
+    default: return WorkshopListingError::kSteam;
+  }
+}
+}  // namespace
+
 void WorkshopListingService::Run() {
   for (;;) {
-    std::uint32_t app = 0;
+    Job job;
     std::uint64_t generation = 0;
     {
       std::unique_lock<std::mutex> lock(mutex_);
       wake_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
       if (stopping_) return;
-      app = pending_.front();
+      job = std::move(pending_.front());
       pending_.pop_front();
       generation = generation_;
       cancel_.store(false);
     }
+    const std::uint32_t app = job.app_id;
+    // The owning account's session when one is named (never the active account instead),
+    // else the active sign-in.
+    const auto session_for = [&]() -> std::optional<StoredSession> {
+      if (!job.owner_slot.empty()) {
+        if (!config_.slot_session) return std::nullopt;
+        return config_.slot_session(job.owner_slot);
+      }
+      const auto session = sessions_.Load();
+      if (!session.ok() || !session.value()) return std::nullopt;
+      return *session.value();
+    };
+    bool canceled = false;
+    if (job.kind == Job::Kind::kBrowse) {
+      WorkshopBrowseResult result;
+      result.app_id = app;
+      result.page = job.page;
+      result.search = job.search;
+      const auto session = session_for();
+      if (!session) result.error = WorkshopListingError::kNoSession;
+      else if (!config_.browse) result.error = WorkshopListingError::kSteam;
+      else {
+        const auto browse = config_.browse(*session, app, job.page, job.search, cancel_, !job.owner_slot.empty());
+        if (cancel_.load() || browse.error == CmError::kCanceled) canceled = true;
+        else {
+          result.error = MapError(browse.error);
+          result.items = browse.items;
+          result.total = browse.total;
+        }
+      }
+      if (config_.log && !canceled)
+        config_.log(std::string("workshop browse app=") + std::to_string(app) + " result=" + ErrorName(result.error) +
+                    " items=" + std::to_string(result.items.size()) + " total=" + std::to_string(result.total));
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_) return;
+      if (!canceled && generation == generation_) done_browse_.push_back(std::move(result));
+      continue;
+    }
+    if (job.kind == Job::Kind::kSubscribe) {
+      WorkshopSubscribeResult result;
+      result.app_id = app;
+      result.item_id = job.item_id;
+      result.subscribed = job.subscribed;
+      const auto session = session_for();
+      if (!session) result.error = WorkshopListingError::kNoSession;
+      else if (!config_.subscribe) result.error = WorkshopListingError::kSteam;
+      else {
+        const auto error = config_.subscribe(*session, app, job.item_id, job.subscribed, cancel_, !job.owner_slot.empty());
+        if (cancel_.load() || error == CmError::kCanceled) canceled = true;
+        else result.error = MapError(error);
+      }
+      if (config_.log && !canceled)
+        config_.log(std::string("workshop ") + (job.subscribed ? "subscribe" : "unsubscribe") +
+                    " app=" + std::to_string(app) + " result=" + ErrorName(result.error));
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_) return;
+      if (!canceled && generation == generation_) done_subscribe_.push_back(std::move(result));
+      continue;
+    }
     WorkshopListing listing;
     listing.app_id = app;
-    bool canceled = false;
     // Before Steam is asked anything: without a bottle there is nothing to show beside the subscriptions.
     const auto prefix = config_.bottle ? config_.bottle(app) : std::nullopt;
     if (!prefix || !HasBottle(*prefix)) {
       listing.error = WorkshopListingError::kNoBottle;
     } else {
-      const auto session = sessions_.Load();
-      if (!session.ok() || !session.value()) {
+      const auto session = session_for();
+      if (!session) {
         listing.error = WorkshopListingError::kNoSession;
       } else if (!config_.subscriptions) {
         listing.error = WorkshopListingError::kSteam;
       } else {
-        const auto subscriptions = config_.subscriptions(*session.value(), app, cancel_);
+        const auto subscriptions = config_.subscriptions(*session, app, cancel_, !job.owner_slot.empty());
         if (cancel_.load() || subscriptions.error == CmError::kCanceled) {
           canceled = true;
         } else if (!subscriptions.ok()) {
-          switch (subscriptions.error) {
-            case CmError::kNoSession: listing.error = WorkshopListingError::kNoSession; break;
-            case CmError::kNetwork:
-            case CmError::kTimeout: listing.error = WorkshopListingError::kNetwork; break;
-            default: listing.error = WorkshopListingError::kSteam; break;
-          }
+          listing.error = MapError(subscriptions.error);
         } else {
           listing = ListWorkshopItems(app, *prefix, subscriptions);
         }

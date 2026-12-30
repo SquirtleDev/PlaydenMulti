@@ -7,6 +7,7 @@
 #include "platform/secret.h"
 #include "platform/usb_mount.h"
 #include "steam/backend/workshop_listing_service.h"
+#include "steam/backend/social_store.h"
 #include "steam/install_volumes.h"
 #include "steam/secret.h"
 #include "steam/local_session_repository.h"
@@ -896,6 +897,7 @@ void Controller::Tick() {
   TickInstalls();
   TickDownloadServers();
   TickWorkshop();
+  TickSocial();
   TickFriends();
   TickWebAccess();
   TickGogRelay();
@@ -3212,14 +3214,27 @@ std::string WorkshopListingText(steam::WorkshopListingError error) {
 
 void Controller::TickWorkshop() {
   const auto requests = model_.TakeWorkshopRequests();
+  const auto browse_requests = model_.TakeWorkshopBrowseRequests();
+  const auto subscribe_requests = model_.TakeWorkshopSubscribeRequests();
   if (!workshop_listing_) {
     // Nothing reads them here: the sheet says so instead of waiting.
-    for (const auto& game : requests) {
+    for (const auto& request : requests) {
       LiveWorkshopItems listing;
-      listing.game_id = game;
+      listing.game_id = request.game_id;
       listing.error = "Playden can't list Workshop items here.";
       model_.UpdateWorkshopItems(std::move(listing));
     }
+    for (const auto& request : browse_requests) {
+      LiveWorkshopBrowse browse;
+      browse.game_id = request.game_id;
+      browse.error = "Playden can't browse Workshop here.";
+      browse.search = request.search;
+      browse.page = request.page;
+      model_.UpdateWorkshopBrowse(std::move(browse));
+    }
+    for (const auto& request : subscribe_requests)
+      model_.UpdateWorkshopSubscribe(request.game_id, request.item_id, request.subscribed,
+                                     "Playden can't change Workshop subscriptions here.");
     return;
   }
   // Another account's subscriptions never reach this one's sheet.
@@ -3228,8 +3243,9 @@ void Controller::TickWorkshop() {
     workshop_listing_->Invalidate();
     workshop_generation_ = generation;
   }
-  for (const auto& game : requests) {
-    if (const auto app = game.steam_app()) workshop_listing_->Request(*app);
+  for (const auto& request : requests) {
+    const auto game = request.game_id;
+    if (const auto app = game.steam_app()) workshop_listing_->Request(*app, request.owner_slot);
     else {
       LiveWorkshopItems listing;
       listing.game_id = game;
@@ -3247,6 +3263,112 @@ void Controller::TickWorkshop() {
       listing.items.push_back({item.id, std::move(item.title), item.file_size, item.subscribed, item.on,
                                ModelAction(item.on_action), ModelAction(item.off_action), item.on_bytes, item.off_bytes});
     model_.UpdateWorkshopItems(std::move(listing));
+  }
+  for (const auto& request : browse_requests) {
+    if (const auto app = request.game_id.steam_app())
+      workshop_listing_->RequestBrowse(*app, request.owner_slot, request.search, request.page);
+    else {
+      LiveWorkshopBrowse browse;
+      browse.game_id = request.game_id;
+      browse.error = "Only Steam games have Workshop items.";
+      browse.search = request.search;
+      browse.page = request.page;
+      model_.UpdateWorkshopBrowse(std::move(browse));
+    }
+  }
+  for (const auto& request : subscribe_requests) {
+    if (const auto app = request.game_id.steam_app())
+      workshop_listing_->RequestSubscribe(*app, request.owner_slot, request.item_id, request.subscribed);
+    else
+      model_.UpdateWorkshopSubscribe(request.game_id, request.item_id, request.subscribed,
+                                     "Only Steam games have Workshop items.");
+  }
+  for (auto& answer : workshop_listing_->PumpBrowse()) {
+    LiveWorkshopBrowse browse;
+    browse.game_id = GameId::Steam(answer.app_id);
+    browse.error = WorkshopListingText(answer.error);
+    browse.total = answer.total;
+    browse.page = answer.page;
+    browse.search = std::move(answer.search);
+    for (auto& item : answer.items)
+      browse.items.push_back({item.id, std::move(item.title), item.file_size, false, item.legacy()});
+    model_.UpdateWorkshopBrowse(std::move(browse));
+  }
+  for (const auto& answer : workshop_listing_->PumpSubscribe()) {
+    model_.UpdateWorkshopSubscribe(GameId::Steam(answer.app_id), answer.item_id, answer.subscribed,
+                                   WorkshopListingText(answer.error));
+  }
+}
+
+
+void Controller::TickSocial() {
+  const auto requests = model_.TakeSocialRequests();
+  if (!social_store_) {
+    for (const auto& request : requests) {
+      const std::string error = "Playden can't reach Steam for that here.";
+      if (request.kind == "family") { LiveFamily family; family.loaded = true; family.error = error; model_.UpdateFamily(std::move(family)); }
+      else if (request.kind == "family-action") model_.UpdateFamilyAction(error);
+      else if (request.kind == "news") { LiveNews news; news.loaded = true; news.appid = request.appid; news.error = error; model_.UpdateNews(std::move(news)); }
+      else if (request.kind == "achievements") { LiveAchievements a; a.loaded = true; a.appid = request.appid; a.error = error; model_.UpdateAchievements(std::move(a)); }
+      else { LiveStoreList list; list.loaded = true; list.kind = request.kind; list.search = request.search; list.error = error; model_.UpdateStoreList(std::move(list)); }
+    }
+    return;
+  }
+  for (const auto& request : requests) {
+    if (request.kind == "family") social_store_->RequestFamily();
+    else if (request.kind == "specials") social_store_->RequestStoreSpecials();
+    else if (request.kind == "search") social_store_->RequestStoreSearch(request.search);
+    else if (request.kind == "wishlist") social_store_->RequestWishlist();
+    else if (request.kind == "news") social_store_->RequestNews(request.appid);
+    else if (request.kind == "achievements") social_store_->RequestAchievements(request.appid);
+    else if (request.kind == "family-action") {
+      steam::FamilyActionRequest action;
+      action.action = request.family_action == "invite" ? steam::FamilyAction::kInvite
+                    : request.family_action == "join" ? steam::FamilyAction::kJoin
+                    : request.family_action == "remove" ? steam::FamilyAction::kRemove
+                    : request.family_action == "cancel" ? steam::FamilyAction::kCancelInvite
+                    : request.family_action == "rename" ? steam::FamilyAction::kRename
+                    : request.family_action == "delete" ? steam::FamilyAction::kDelete
+                                                        : steam::FamilyAction::kCreate;
+      action.family_groupid = request.family_groupid;
+      action.steamid = request.steamid;
+      action.role = request.role;
+      action.name = request.name;
+      social_store_->RequestFamilyAction(std::move(action));
+    }
+  }
+  for (auto& answer : social_store_->PumpFamily()) {
+    LiveFamily family;
+    family.loaded = answer.loaded; family.error = answer.error;
+    family.family_groupid = answer.family_groupid; family.name = answer.name;
+    family.not_member = answer.not_member; family.free_spots = answer.free_spots;
+    for (const auto& m : answer.members) family.members.push_back({m.steamid, m.role.value_or(0)});
+    for (const auto& m : answer.pending_invites) family.pending_invites.push_back({m.steamid, m.role.value_or(0)});
+    for (const auto& i : answer.invites_for_me) family.invites_for_me.push_back({i.family_groupid, i.inviter_steamid, i.role, i.awaiting_2fa});
+    for (const auto& app : answer.shared_apps) family.shared_apps.push_back({app.appid, app.name});
+    family.shared_total = answer.shared_total;
+    model_.UpdateFamily(std::move(family));
+  }
+  for (const auto& error : social_store_->PumpFamilyActionErrors()) model_.UpdateFamilyAction(error);
+  for (auto& answer : social_store_->PumpStore()) {
+    LiveStoreList list;
+    list.loaded = answer.loaded; list.error = answer.error; list.kind = answer.kind; list.search = answer.search;
+    for (auto& g : answer.games)
+      list.games.push_back({g.appid, std::move(g.name), std::move(g.price), std::move(g.was_price),
+                            g.discount_percent, g.is_free, g.wishlisted});
+    model_.UpdateStoreList(std::move(list));
+  }
+  for (auto& answer : social_store_->PumpNews()) {
+    LiveNews news; news.loaded = answer.loaded; news.error = answer.error; news.appid = answer.appid;
+    for (auto& item : answer.items) news.items.push_back({std::move(item.title), std::move(item.url), item.date, std::move(item.feed)});
+    model_.UpdateNews(std::move(news));
+  }
+  for (auto& answer : social_store_->PumpAchievements()) {
+    LiveAchievements achievements;
+    achievements.loaded = answer.loaded; achievements.error = answer.error; achievements.appid = answer.appid;
+    achievements.achieved_count = answer.achieved_count;
+    for (auto& item : answer.items) achievements.items.push_back({std::move(item.display), item.achieved});
+    model_.UpdateAchievements(std::move(achievements));
   }
 }
 
@@ -3320,8 +3442,9 @@ void Controller::TickInstalls() {
       case InstallRequestKind::ChangeWorkshop: {
         // Workshop items: the whole choice of items turned off, saved beside the items by the job; nothing is reserved
         // on the game's drive (the items go to its bottle). Online: every item, and the saved choice is left alone.
-        const auto refused = request.workshop_all ? installs_->SyncWorkshop(request.game_id, std::nullopt, true)
-                                                  : installs_->SyncWorkshop(request.game_id, request.workshop_off);
+        const auto refused = request.workshop_all
+                                 ? installs_->SyncWorkshop(request.game_id, std::nullopt, true, request.owner_slot)
+                                 : installs_->SyncWorkshop(request.game_id, request.workshop_off, false, request.owner_slot);
         if (!refused.empty())
           model_.NotifyUpdateRefused(request.game_id, refused, "Can't change Workshop items");
         break;

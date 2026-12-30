@@ -324,7 +324,8 @@ class InstallService {
   // reserved: the items go to the game's bottle, not its drive. Refused as Update refuses (no job, installed and
   // available); empty when queued, or why not (a sentence for the player). `all` (Online): every subscribed item
   // is on and the saved choice stays as it is; `off` is ignored.
-  std::string SyncWorkshop(GameId id, std::optional<std::vector<std::uint64_t>> off = std::nullopt, bool all = false);
+  std::string SyncWorkshop(GameId id, std::optional<std::vector<std::uint64_t>> off = std::nullopt, bool all = false,
+                           std::string owner_slot = {});
   // True while the game's update is putting files in place, also when Playden stopped during that, and
   // while the game's move runs or must finish: the game must not run then.
   bool Locked(GameId id);

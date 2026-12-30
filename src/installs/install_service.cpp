@@ -935,8 +935,10 @@ std::string InstallService::Update(GameId id, const InstallOptions& options, std
   return {};
 }
 
-std::string InstallService::SyncWorkshop(GameId id, std::optional<std::vector<std::uint64_t>> off, bool all) {
+std::string InstallService::SyncWorkshop(GameId id, std::optional<std::vector<std::uint64_t>> off, bool all,
+                                         std::string owner_slot) {
   InstallOptions options;
+  options.owner_slot = std::move(owner_slot);
   options.workshop = true;
   options.workshop_all = all;
   if (!all) options.workshop_off = std::move(off);

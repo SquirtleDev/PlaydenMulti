@@ -1002,7 +1002,7 @@ std::string action_label(const std::string& key) {
         {"cloud-use-local", "Use console saves"}, {"cloud-confirm-account", "Use this account"},
         {"cloud-confirm-account-all", "Upload all"},
         {"saves-delete-confirm", "Delete saves"}, {"manage-saves", "Manage saves"}, {"saves-leftover-confirm", "Remove"}, {"saves-quit-anyway", "Play without syncing"},
-        {"install-confirm", "Install"}, {"install-version", "Version"}, {"install-language", "Language"}, {"install-dlc", "DLC"}, {"install-dlc-all", "All DLC"}, {"install-dlc-done", "Done"}, {"manage-dlc", "Manage DLC…"}, {"change-language", "Language…"}, {"manage-dlc-apply", "Apply changes"}, {"workshop-items", "Workshop items…"}, {"workshop-apply", "Apply changes"}, {"workshop-retry", "Try again"}, {"heading-manage-dlc-installed", "Installed"}, {"heading-manage-dlc-other", "Not installed"}, {"heading-dlc-included", "Included"}, {"heading-dlc-optional", "Optional"}, {"update-confirm", "Download and install"}, {"storage-picker", "Change storage…"},
+        {"install-confirm", "Install"}, {"install-version", "Version"}, {"install-language", "Language"}, {"install-dlc", "DLC"}, {"install-dlc-all", "All DLC"}, {"install-dlc-done", "Done"}, {"manage-dlc", "Manage DLC…"}, {"change-language", "Language…"}, {"manage-dlc-apply", "Apply changes"}, {"workshop-items", "Workshop items…"}, {"workshop-apply", "Apply changes"}, {"workshop-retry", "Try again"}, {"workshop-browse", "Browse Workshop…"}, {"workshop-search", "Search Workshop…"}, {"workshop-browse-more", "More items"}, {"workshop-browse-retry", "Try again"}, {"heading-manage-dlc-installed", "Installed"}, {"heading-manage-dlc-other", "Not installed"}, {"heading-dlc-included", "Included"}, {"heading-dlc-optional", "Optional"}, {"update-confirm", "Download and install"}, {"storage-picker", "Change storage…"},
         {"value-edit", "Edit…"}, {"value-reset", "Reset to recipe"}, {"override-add", "Add an override…"},
         {"unlock-setting", "Change anyway"}, {"export-recipe", "Export as file"}, {"share-recipe", "Share recipe"},
         {"share-send", "Send"}, {"share-send-confirm", "Send"}, {"share-vote", "👍 Vote for it instead"}, {"vote-up", "👍 Good"},
@@ -4414,8 +4414,9 @@ void Simulation::UpdateInstalls(const std::vector<LiveInstallJob>& jobs, const s
             const bool workshop = live_workshop_jobs_.contains(id);
             if (workshop) {
                 workshop_items_.erase(id);
-                if (std::find(workshop_requests_.begin(), workshop_requests_.end(), id) == workshop_requests_.end())
-                    workshop_requests_.push_back(id);
+                if (std::none_of(workshop_requests_.begin(), workshop_requests_.end(),
+                                 [&](const WorkshopRequest& r) { return r.game_id == id; }))
+                    workshop_requests_.push_back({id, owner_slot_for(id)});
             }
             if (update && canceled_updates_.erase(id)) continue;
             push_notice({"install-" + ToKey(id),
@@ -5523,9 +5524,12 @@ std::vector<std::string> Simulation::workshop_sheet_actions(GameId id) const {
     } else if (!listing->error.empty()) {
         actions.push_back("workshop-error");
         actions.push_back("workshop-retry");
+        actions.push_back("workshop-browse");
     } else if (listing->items.empty()) {
         actions.push_back("workshop-empty");
+        actions.push_back("workshop-browse");
     } else {
+        actions.push_back("workshop-browse");
         for (const auto& item : listing->items) actions.push_back("workshop-item-" + std::to_string(item.id));
         actions.push_back("divider");
         actions.push_back("workshop-apply");
@@ -5539,7 +5543,7 @@ void Simulation::open_workshop_items(GameId id) {
     if (live()) {
         // Read again each time: subscriptions change on the Steam website or app.
         workshop_loading_.insert(id);
-        workshop_requests_.push_back(id);
+        workshop_requests_.push_back({id, owner_slot_for(id)});
     } else if (!workshop_listing(id)) {
         workshop_items_[id] = {state_.account_generation, fixture_workshop_items(id)};
     }
@@ -5560,8 +5564,8 @@ void Simulation::refresh_workshop_sheet() {
     state_.navigation.focus_key = modal.action_keys[static_cast<std::size_t>(focused)];
 }
 
-std::vector<GameId> Simulation::TakeWorkshopRequests() {
-    std::vector<GameId> requests;
+std::vector<WorkshopRequest> Simulation::TakeWorkshopRequests() {
+    std::vector<WorkshopRequest> requests;
     requests.swap(workshop_requests_);
     return requests;
 }
@@ -5601,6 +5605,137 @@ LiveWorkshopItems Simulation::fixture_workshop_items(GameId id) const {
     };
     listing.saved_off = {3'100'000'004};
     return listing;
+}
+
+// PlaydenMulti Workshop browse/search/subscribe sheet.
+std::vector<std::string> Simulation::workshop_browse_actions(GameId id) const {
+    std::vector<std::string> actions{"workshop-search"};
+    const auto found = workshop_browse_.find(id);
+    if (workshop_browse_loading_.contains(id) || found == workshop_browse_.end()) {
+        actions.push_back("workshop-browse-loading");
+    } else if (!found->second.error.empty()) {
+        actions.push_back("workshop-browse-error");
+        actions.push_back("workshop-browse-retry");
+    } else if (found->second.items.empty()) {
+        actions.push_back("workshop-browse-empty");
+    } else {
+        for (const auto& item : found->second.items)
+            actions.push_back("workshop-browse-item-" + std::to_string(item.id));
+        if (found->second.items.size() < found->second.total) actions.push_back("workshop-browse-more");
+    }
+    actions.push_back("cancel");
+    return actions;
+}
+
+void Simulation::open_workshop_browse(GameId id) {
+    workshop_search_.clear();
+    if (live()) {
+        workshop_browse_loading_.insert(id);
+        workshop_browse_requests_.push_back({id, owner_slot_for(id), "", 1});
+    } else {
+        workshop_browse_[id] = fixture_workshop_browse(id);
+    }
+    open_modal({"workshop-browse", "Workshop", state_.navigation.focus_key, workshop_browse_actions(id), 0, false});
+}
+
+void Simulation::refresh_workshop_browse_sheet() {
+    if (state_.navigation.modals.empty() || state_.navigation.modals.back().id != "workshop-browse") return;
+    auto& modal = state_.navigation.modals.back();
+    const auto prior = modal.action_keys.empty() ? std::string{} : modal.action_keys[static_cast<std::size_t>(modal.focused_action)];
+    modal.action_keys = workshop_browse_actions(state_.navigation.selected_game_id);
+    const auto found = std::find(modal.action_keys.begin(), modal.action_keys.end(), prior);
+    int focused = found == modal.action_keys.end() ? 0 : static_cast<int>(found - modal.action_keys.begin());
+    const int last = static_cast<int>(modal.action_keys.size()) - 1;
+    while (found == modal.action_keys.end() && focused < last && SheetDecoration(modal.action_keys[static_cast<std::size_t>(focused)]))
+        ++focused;
+    modal.focused_action = focused;
+    state_.navigation.focus_key = modal.action_keys[static_cast<std::size_t>(focused)];
+}
+
+std::vector<WorkshopBrowseRequest> Simulation::TakeWorkshopBrowseRequests() {
+    std::vector<WorkshopBrowseRequest> requests;
+    requests.swap(workshop_browse_requests_);
+    return requests;
+}
+
+void Simulation::UpdateWorkshopBrowse(LiveWorkshopBrowse browse) {
+    const auto id = browse.game_id;
+    if (!id.valid()) return;
+    workshop_browse_loading_.erase(id);
+    // Subscribed state from the listing when known (browse itself doesn't say).
+    if (const auto* listing = workshop_listing(id))
+        for (auto& item : browse.items)
+            item.subscribed = std::any_of(listing->items.begin(), listing->items.end(), [&](const LiveWorkshopItem& known) {
+                return known.id == item.id && known.subscribed;
+            });
+    if (browse.page > 1 && browse.error.empty()) {
+        auto& held = workshop_browse_[id];
+        if (held.game_id == id && held.search == browse.search) {
+            for (auto& item : browse.items)
+                if (std::none_of(held.items.begin(), held.items.end(),
+                                 [&](const LiveWorkshopBrowseItem& known) { return known.id == item.id; }))
+                    held.items.push_back(std::move(item));
+            held.total = browse.total;
+            held.page = browse.page;
+            held.error.clear();
+        } else held = std::move(browse);
+    } else {
+        workshop_browse_[id] = std::move(browse);
+    }
+    if (state_.navigation.selected_game_id == id) refresh_workshop_browse_sheet();
+    rebuild_view();
+}
+
+std::vector<WorkshopSubscribeRequest> Simulation::TakeWorkshopSubscribeRequests() {
+    std::vector<WorkshopSubscribeRequest> requests;
+    requests.swap(workshop_subscribe_requests_);
+    return requests;
+}
+
+void Simulation::UpdateWorkshopSubscribe(GameId game, std::uint64_t item_id, bool subscribed,
+                                         const std::string& error) {
+    workshop_subscribe_pending_.erase(item_id);
+    if (!error.empty()) {
+        push_notice({"workshop-subscribe", subscribed ? "Could not subscribe" : "Could not unsubscribe", "", false,
+                     kLiveNoticeSeconds, true, error});
+        rebuild_view();
+        return;
+    }
+    if (auto found = workshop_browse_.find(game); found != workshop_browse_.end())
+        for (auto& item : found->second.items)
+            if (item.id == item_id) item.subscribed = subscribed;
+    // Download (or delete) it now with the owning account: queue the Workshop sync.
+    if (live()) {
+        InstallRequest request{InstallRequestKind::ChangeWorkshop, game};
+        request.owner_slot = owner_slot_for(game);
+        request.workshop_all = workshop_mode(game) == "online";
+        if (!request.workshop_all) {
+            const auto plan = workshop_plan(game);
+            request.workshop_off = plan.off;
+            std::erase(request.workshop_off, item_id);
+        }
+        pending_install_requests_.push_back(std::move(request));
+        workshop_items_.erase(game);
+        workshop_loading_.insert(game);
+        workshop_requests_.push_back({game, owner_slot_for(game)});
+    }
+    push_notice({"workshop-subscribe", subscribed ? "Subscribed · downloading" : "Unsubscribed", "", false,
+                 kLiveNoticeSeconds, false,
+                 live() ? "Follow it in Queue" : std::string("Fixture: nothing downloads")});
+    refresh_workshop_browse_sheet();
+    rebuild_view();
+}
+
+LiveWorkshopBrowse Simulation::fixture_workshop_browse(GameId id) const {
+    LiveWorkshopBrowse browse;
+    browse.game_id = id;
+    browse.total = 3;
+    browse.items = {
+        {3'100'000'101, "Cool New Mod", 25'000'000, false, false},
+        {3'100'000'001, "Extra Characters Pack", 48'000'000, true, false},
+        {3'100'000'102, "Old Legacy Mod", 9'000'000, false, true},
+    };
+    return browse;
 }
 
 void Simulation::ResetSizeChecks() {
@@ -9195,7 +9330,7 @@ void Simulation::rebuild_view() {
             if (workshop_loading_.contains(id) || !listing) view_.subtitle = "Asking Steam for the items you subscribed to.";
             else if (!listing->error.empty()) view_.subtitle = listing->error;
             else if (listing->items.empty())
-                view_.subtitle = "Subscribe to items on the Steam website or in the Steam app, then open this again.";
+                view_.subtitle = "Browse Workshop to subscribe to items.";
             else if (!warning.empty()) view_.subtitle = warning;
             else if (view_.facts.empty())
                 view_.subtitle = "Items you turn on download into the game; the files of items you turn off are deleted.";
@@ -9331,6 +9466,21 @@ void Simulation::rebuild_view() {
                     : "Joining needs Steam features set to Online. " + title + " keeps it for the next times you play.";
             else view_.subtitle = "Joining needs Steam features set to Online. This game's recipe sets it: change it in Game settings first.";
         }
+        if (modal.id == "steam-family") {
+            view_.eyebrow = family_.family_groupid ? (family_.name.empty() ? "Your family" : family_.name) : "Steam Families";
+            view_.subtitle = family_.family_groupid
+                ? std::to_string(family_.members.size()) + " members · " + std::to_string(family_.free_spots) +
+                      " spots free · " + std::to_string(family_.shared_total) + " shared games. Steam may ask for Guard/email confirmation on changes."
+                : "Create a family or accept an invite. Members share libraries (one copy plays at a time per owner).";
+        }
+        if (modal.id == "steam-store") view_.subtitle = "Prices in USD from Steam. Buying happens on Steam via phone QR — never in Playden.";
+        if (modal.id == "game-achievements" && achievements_.loaded && achievements_.error.empty())
+            view_.subtitle = std::to_string(achievements_.achieved_count) + " of " + std::to_string(achievements_.items.size()) + " unlocked.";
+        if (modal.id == "friends-menu") {
+            const auto game = state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
+            if (const auto* found = find_game(state_, game)) view_.eyebrow = found->title;
+            view_.subtitle = "Join a friend's lobby, invite friends to yours, accept requests, or add a friend.";
+        }
         // Invite friends: the game's name above; the friends picked get their invite once the game has a lobby.
         if (modal.id == "invite-friends") {
             const auto game = state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
@@ -9456,6 +9606,152 @@ void Simulation::rebuild_view() {
                     if (invite_choice_.size() >= rt::kOnlineLaunchMaxInvites)
                         item.subtitle = std::to_string(rt::kOnlineLaunchMaxInvites) + " friends at most.";
                 }
+            }
+            if (modal.id == "friends-menu") {
+                if (action_key.rfind("friends-join-", 0) == 0) {
+                    const auto id = std::strtoull(action_key.c_str() + std::strlen("friends-join-"), nullptr, 10);
+                    const auto* person = find_friend(id);
+                    item.title = "Join " + (person ? person->name : std::string("friend")) + "'s lobby";
+                    item.subtitle = "Starts this game and joins their lobby.";
+                    item.value = "Join";
+                } else if (action_key == "invite-friends") {
+                    item.title = "Invite friends\u2026";
+                    item.subtitle = "Pick friends; Steam invites them when your lobby opens.";
+                } else if (action_key.rfind("friends-accept-", 0) == 0) {
+                    const auto id = std::strtoull(action_key.c_str() + std::strlen("friends-accept-"), nullptr, 10);
+                    const auto* person = find_friend(id);
+                    item.title = "Accept " + (person && !person->name.empty() ? person->name : std::string("friend request"));
+                    item.subtitle = "Wants to be friends" + (person && !person->owner_name.empty() ? " with " + person->owner_name : std::string{});
+                    item.value = "Accept";
+                } else if (action_key == "family-open") {
+                    item.title = "Steam Family\u2026";
+                    item.subtitle = "Create, invite, accept, members and shared library.";
+                } else if (action_key == "store-open") {
+                    item.title = "Steam Store\u2026";
+                    item.subtitle = "Browse specials, search, prices, sales and wishlist. Checkout is on your phone.";
+                } else if (action_key == "news-open") {
+                    item.title = "News\u2026";
+                    item.subtitle = "This game's Steam news and patch notes.";
+                } else if (action_key == "achievements-open") {
+                    item.title = "Achievements\u2026";
+                    item.subtitle = "Your Steam achievements for this game.";
+                } else if (action_key == "community-open") {
+                    item.title = "Community\u2026";
+                    item.subtitle = "Discussions, guides and Workshop hub (phone QR).";
+                } else if (action_key == "chat-open") {
+                    item.title = "Steam Chat\u2026";
+                    item.subtitle = "Chat opens on your phone (QR) \u2014 Playden has no chat client.";
+                } else if (action_key == "friends-add") {
+                    item.title = "Add friend\u2026";
+                    item.subtitle = "By friend code, SteamID or username, from any saved account.";
+                } else if (action_key == "friends-none") {
+                    item.kind = RowKind::Status;
+                    item.title = state_.friends_need_sign_in ? "Sign in to Steam to see friends" : "No friends online for this game yet";
+                    item.subtitle = "Invite and Join appear here when the game is set to Online and friends are around.";
+                    item.enabled = false;
+                } else if (action_key == "cancel") item.title = "Close";
+            }
+            if (modal.id == "steam-family" || modal.id == "family-invite" || modal.id == "family-shared" ||
+                modal.id == "steam-store" || modal.id == "store-game" || modal.id == "game-news" ||
+                modal.id == "game-achievements" || modal.id == "community" || modal.id == "steam-chat") {
+                const auto game = state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
+                const std::uint32_t app = steam_app_of(game);
+                if (action_key == "family-loading" || action_key == "store-loading" || action_key == "news-loading" || action_key == "ach-loading") {
+                    item.kind = RowKind::Status; item.title = "Asking Steam…"; item.enabled = false;
+                } else if (action_key == "family-error" || action_key == "store-error" || action_key == "news-error" || action_key == "ach-error") {
+                    item.kind = RowKind::Status; item.enabled = false;
+                    item.title = modal.id == "steam-family" ? family_.error : modal.id == "steam-store" ? store_list_.error
+                               : modal.id == "game-news" ? news_.error : achievements_.error;
+                } else if (action_key == "family-retry" || action_key == "news-retry" || action_key == "ach-retry") item.title = "Try again";
+                else if (action_key == "family-create") { item.title = "Create a Steam Family…"; item.subtitle = "Name it, then invite up to 5 more accounts. Shared library turns on for members."; }
+                else if (action_key.rfind("family-accept-", 0) == 0) {
+                    const auto gid = std::strtoull(action_key.c_str() + 14, nullptr, 10);
+                    item.title = "Accept family invite";
+                    for (const auto& invite : family_.invites_for_me) if (invite.family_groupid == gid)
+                        item.subtitle = "Invited by " + friend_name_for(invite.inviter) + (invite.awaiting_2fa ? " · Steam may ask for Guard confirmation" : "");
+                    item.value = "Join";
+                } else if (action_key.rfind("family-member-", 0) == 0) {
+                    const auto id = std::strtoull(action_key.c_str() + 14, nullptr, 10);
+                    item.title = friend_name_for(id);
+                    item.subtitle = "Family member. Cross removes them (Steam cooldowns may apply).";
+                    item.value = "Remove";
+                } else if (action_key.rfind("family-pending-", 0) == 0) {
+                    const auto id = std::strtoull(action_key.c_str() + 15, nullptr, 10);
+                    item.title = friend_name_for(id);
+                    item.subtitle = "Invite pending. Cross cancels it.";
+                    item.value = "Cancel invite";
+                } else if (action_key == "family-invite") { item.title = "Invite a friend…"; item.subtitle = std::to_string(family_.free_spots) + " spots free."; }
+                else if (action_key.rfind("family-invite-", 0) == 0 && action_key != "family-invite-none") {
+                    const auto id = std::strtoull(action_key.c_str() + 14, nullptr, 10);
+                    item.title = friend_name_for(id); item.subtitle = "Invite as adult member."; item.value = "Invite";
+                } else if (action_key == "family-invite-none") { item.kind = RowKind::Status; item.title = "No friends to invite yet"; item.enabled = false; }
+                else if (action_key == "family-shared") { item.title = "Shared library"; item.subtitle = std::to_string(family_.shared_total) + " games shared with you. They also show in Library (family-shared)."; item.value = std::to_string(family_.shared_total); }
+                else if (action_key == "family-shared-empty") { item.kind = RowKind::Status; item.title = "No shared games yet"; item.enabled = false; }
+                else if (action_key.rfind("family-shared-", 0) == 0) {
+                    const auto appid = static_cast<std::uint32_t>(std::strtoul(action_key.c_str() + 14, nullptr, 10));
+                    item.kind = RowKind::Status; item.enabled = false;
+                    for (const auto& shared : family_.shared_apps) if (shared.appid == appid) item.title = shared.name;
+                    if (item.title.empty() || item.title == action_key) item.title = "App " + std::to_string(appid);
+                    item.subtitle = "Shared by your family · in Library";
+                } else if (action_key == "family-rename") item.title = "Rename family…";
+                else if (action_key == "family-leave") { item.title = "Leave family"; item.subtitle = "You lose the shared library. Steam cooldowns may apply."; item.dangerous = true; }
+                else if (action_key == "family-delete") { item.title = "Delete family"; item.subtitle = "Ends the family for everyone."; item.dangerous = true; }
+                else if (action_key == "store-search") { item.title = "Search the Store…"; item.subtitle = store_list_.kind == "search" ? "Results for \"" + store_list_.search + "\"" : "Find any Steam game by name."; }
+                else if (action_key == "store-specials") { item.title = "Specials & sales"; item.subtitle = "Today's discounted games."; item.selected = store_list_.kind == "specials"; }
+                else if (action_key == "store-wishlist") { item.title = "My wishlist"; item.subtitle = "Your wishlisted games with current prices."; item.selected = store_list_.kind == "wishlist"; }
+                else if (action_key.rfind("store-game-", 0) == 0) {
+                    const auto appid = static_cast<std::uint32_t>(std::strtoul(action_key.c_str() + 11, nullptr, 10));
+                    for (const auto& store_game : store_list_.games) if (store_game.appid == appid) {
+                        item.title = store_game.name;
+                        const bool owned = find_game(state_, GameId::Steam(appid)) != nullptr;
+                        item.subtitle = std::string(owned ? "In your library · " : "") + (store_game.wishlisted ? "Wishlisted · " : "") +
+                                        (store_game.discount_percent ? "-" + std::to_string(store_game.discount_percent) + "% " + store_game.was_price + " → " : "");
+                        item.value = store_game.price.empty() ? "See price" : store_game.price;
+                    }
+                } else if (action_key == "store-buy-qr" || action_key == "store-cart-qr" || action_key == "store-wishlist-qr") {
+                    item.kind = RowKind::Status; item.enabled = false;
+                    const std::uint64_t me = [&] { for (const auto& profile : state_.profiles) if (profile.store == Store::kSteam && profile.active) return profile.account_key; return std::uint64_t{0}; }();
+                    if (action_key == "store-buy-qr") {
+                        item.title = "Buy on your phone (scan)";
+                        item.subtitle = "Opens this game's Steam store page. Playden never takes payment or fakes a purchase.";
+                        item.qr = "https://store.steampowered.com/app/" + std::to_string(store_game_appid_) + "/";
+                    } else if (action_key == "store-cart-qr") {
+                        item.title = "Steam cart (scan)";
+                        item.subtitle = "Add to cart and check out on Steam, signed in as you.";
+                        item.qr = "https://store.steampowered.com/cart/";
+                    } else {
+                        item.title = "Wishlist on Steam (scan)";
+                        item.subtitle = "Add or remove wishlist items on Steam (no wishlist write API for Playden).";
+                        item.qr = me ? "https://store.steampowered.com/wishlist/profiles/" + std::to_string(me) + "/"
+                                     : "https://store.steampowered.com/wishlist/";
+                    }
+                } else if (action_key.rfind("news-item-", 0) == 0) {
+                    const auto index = static_cast<std::size_t>(std::atoi(action_key.c_str() + 10));
+                    if (index < news_.items.size()) {
+                        item.kind = RowKind::Status; item.enabled = false;
+                        item.title = news_.items[index].title;
+                        item.subtitle = news_.items[index].feed + " · scan to read on your phone";
+                        item.qr = news_.items[index].url;
+                    }
+                } else if (action_key.rfind("ach-item-", 0) == 0) {
+                    const auto index = static_cast<std::size_t>(std::atoi(action_key.c_str() + 9));
+                    if (index < achievements_.items.size()) {
+                        item.kind = RowKind::Status; item.enabled = false;
+                        item.title = achievements_.items[index].display;
+                        item.value = achievements_.items[index].achieved ? "Unlocked" : "Locked";
+                        item.tone = achievements_.items[index].achieved ? "good" : "quiet";
+                    }
+                } else if (action_key == "community-qr") {
+                    item.kind = RowKind::Status; item.enabled = false;
+                    item.title = "Community hub (scan)";
+                    item.subtitle = "Discussions, guides, screenshots and Workshop for this game.";
+                    item.qr = "https://steamcommunity.com/app/" + std::to_string(app);
+                } else if (action_key == "chat-qr") {
+                    item.kind = RowKind::Status; item.enabled = false;
+                    item.title = "Steam Chat (scan)";
+                    item.subtitle = "Opens Steam Chat on your phone. Playden has no chat client, so nothing is faked here.";
+                    item.qr = "https://steamcommunity.com/chat/";
+                } else if (action_key == "cancel") item.title = "Close";
             }
             if (action_key == "runtime-prompt-update")
                 item.title = "Update " + std::to_string(runtime_prompt_games_) + (runtime_prompt_games_ == 1 ? " game" : " games");
@@ -9715,6 +10011,37 @@ void Simulation::rebuild_view() {
                                 break;
                             case WorkshopItemAction::SkipOff: break;
                         }
+                    }
+                }
+            }
+            if (modal.id == "workshop-browse") {
+                const auto id = state_.navigation.selected_game_id;
+                const auto found = workshop_browse_.find(id);
+                if (action_key == "workshop-search") {
+                    item.subtitle = workshop_search_.empty() ? "Most subscribed" : workshop_search_;
+                } else if (action_key == "workshop-browse-loading" || action_key == "workshop-browse-error" ||
+                           action_key == "workshop-browse-empty") {
+                    item.kind = RowKind::Status;
+                    item.enabled = false;
+                    item.title = action_key == "workshop-browse-loading" ? "Getting Workshop…"
+                                 : action_key == "workshop-browse-error" ? "Could not get Workshop"
+                                                                          : "No Workshop items found";
+                    if (action_key == "workshop-browse-error" && found != workshop_browse_.end())
+                        item.subtitle = found->second.error;
+                } else if (action_key.rfind("workshop-browse-item-", 0) == 0 && found != workshop_browse_.end()) {
+                    const auto item_id = std::strtoull(action_key.c_str() + std::strlen("workshop-browse-item-"), nullptr, 10);
+                    for (const auto& entry : found->second.items) {
+                        if (entry.id != item_id) continue;
+                        item.kind = RowKind::Toggle;
+                        item.title = entry.title.empty() ? "Item " + std::to_string(entry.id) : entry.title;
+                        item.selected = entry.subscribed;
+                        item.enabled = !workshop_subscribe_pending_.contains(entry.id);
+                        if (entry.file_size) item.value = format_bytes(entry.file_size);
+                        item.subtitle = workshop_subscribe_pending_.contains(entry.id)
+                                            ? "Working…"
+                                            : entry.legacy ? "Can't be downloaded yet"
+                                                           : entry.subscribed ? "Subscribed · tap to unsubscribe"
+                                                                              : "Tap to subscribe and download";
                     }
                 }
             }
@@ -11868,6 +12195,21 @@ void Simulation::rebuild_view() {
         row("details-favorite", RowKind::Toggle, "Favorite", "favorite").selected = game && state_.library.favorites.contains(game->id);
         if (!live()) row("details-simulate-launch", RowKind::Action, "Simulate launch", "launch");
         row("details-more", RowKind::Action, "More", "context");
+        // PlaydenMulti Steam friends menu: join a lobby, invite, accept requests, add a friend,
+        // all from this game's page with the controller (no true in-game overlay exists: Playden
+        // is a separate title, so this sheet is the in-Playden menu).
+        if (game && rt::OnlineSteamEnabled() && steam_app_of(game->id)) {
+            auto& friends_row = row("details-friends-menu", RowKind::Action, "Steam friends\u2026", "friends-menu");
+            std::size_t requests = 0, joinable = 0;
+            for (const auto& person : state_.friends) {
+                requests += person.relationship == 2;
+                joinable += person.relationship == 3 && person.lobby_id && friend_game(person) == game->id;
+            }
+            friends_row.subtitle = joinable ? std::to_string(joinable) + (joinable == 1 ? " friend in a lobby \u00b7 Join" : " friends in lobbies \u00b7 Join")
+                                 : requests ? std::to_string(requests) + (requests == 1 ? " friend request \u00b7 Accept" : " friend requests \u00b7 Accept")
+                                            : "Join \u00b7 Invite \u00b7 Accept \u00b7 Add friend";
+            friends_row.game_id = game->id;
+        }
         view_.legends = {"Cross Select", "Options Actions", "Circle Back"};
         // Friends playing this game (online-steam): Join for those in a lobby.
         if (game && rt::OnlineSteamEnabled()) {
@@ -13203,6 +13545,53 @@ void Simulation::commit_editor() {
     }
     if (state_.editor.purpose == "Preset name") { commit_my_preset_name(); return; }
     if (state_.editor.purpose == "Template name") { commit_my_template_name(); return; }
+    if (state_.editor.purpose == "Family name" || state_.editor.purpose == "Rename family") {
+        state_.editor.active = false;
+        SocialRequest request{"family-action"};
+        request.family_action = state_.editor.purpose == "Family name" ? "create" : "rename";
+        request.family_groupid = family_.family_groupid;
+        request.name = trimmed(state_.editor.value);
+        if (live() && !request.name.empty()) {
+            family_loading_ = true;
+            social_requests_.push_back(request);
+            refresh_social_sheet("steam-family");
+        }
+        return;
+    }
+    if (state_.editor.purpose == "Store search") {
+        state_.editor.active = false;
+        const std::string query = trimmed(state_.editor.value);
+        if (live() && !query.empty()) {
+            store_loading_ = true;
+            social_requests_.push_back({"search", 0, query});
+            refresh_social_sheet("steam-store");
+        } else if (!live()) {
+            store_list_.kind = "search"; store_list_.search = query;
+            std::erase_if(store_list_.games, [&](const LiveStoreGame& g) { return g.name.find(query) == std::string::npos; });
+            refresh_social_sheet("steam-store");
+        }
+        return;
+    }
+    if (state_.editor.purpose == "Workshop search") {
+        state_.editor.active = false;
+        workshop_search_ = trimmed(state_.editor.value);
+        const auto game = state_.navigation.selected_game_id;
+        if (live()) {
+            workshop_browse_loading_.insert(game);
+            workshop_browse_requests_.push_back({game, owner_slot_for(game), workshop_search_, 1});
+        } else {
+            auto browse = fixture_workshop_browse(game);
+            browse.search = workshop_search_;
+            if (!workshop_search_.empty())
+                std::erase_if(browse.items, [&](const LiveWorkshopBrowseItem& item) {
+                    return item.title.find(workshop_search_) == std::string::npos;
+                });
+            browse.total = static_cast<std::uint32_t>(browse.items.size());
+            workshop_browse_[game] = std::move(browse);
+        }
+        refresh_workshop_browse_sheet();
+        return;
+    }
     if (state_.editor.purpose == "Search") { state_.library.query = TrimLibraryQuery(state_.editor.value); reconcile_library_selection(state_); }
     else if (state_.editor.purpose == "Search recipes") {
         // The chooser lists the games whose name matches; the first is focused.
@@ -14620,10 +15009,15 @@ void Simulation::activate() {
     } else if (action_name == "friend-accept") {
         const auto id = std::strtoull(selected.key.c_str() + std::strlen("friend-request-"), nullptr, 10);
         const Friend* person = find_friend(id);
-        // Accept from the account the request was sent to (active owner shown on the row).
+        // Accept from the account the request was sent to (owner_name on the row), else active.
         const LiveProfile* sender = nullptr;
         for (const auto& profile : state_.profiles)
-            if (profile.store == Store::kSteam && profile.has_session && profile.active) sender = &profile;
+            if (profile.store == Store::kSteam && profile.has_session && person &&
+                !person->owner_name.empty() && profile.display_name == person->owner_name)
+                sender = &profile;
+        if (!sender)
+            for (const auto& profile : state_.profiles)
+                if (profile.store == Store::kSteam && profile.has_session && profile.active) sender = &profile;
         if (sender && id) {
             pending_friend_adds_.push_back({sender->id, sender->display_name, std::to_string(id)});
             state_.friend_add_status = "Accepting " + (person && !person->name.empty() ? person->name : std::string("request")) +
@@ -14633,6 +15027,103 @@ void Simulation::activate() {
         open_join_sheet(std::strtoull(selected.key.c_str() + std::strlen("friend-"), nullptr, 10));
     } else if (action_name == "friend-open") {
         open_friend_game(selected.game_id);
+    } else if (action_name == "family-open") {
+        open_family_sheet();
+    } else if (action_name == "store-open") {
+        open_store_sheet();
+    } else if (action_name == "news-open") {
+        open_news_sheet(state_.navigation.detail_id.value_or(state_.navigation.selected_game_id));
+    } else if (action_name == "achievements-open") {
+        open_achievements_sheet(state_.navigation.detail_id.value_or(state_.navigation.selected_game_id));
+    } else if (action_name == "community-open") {
+        open_modal({"community", "Community", "community-open", social_sheet_actions("community"), 0, false});
+    } else if (action_name == "chat-open") {
+        open_modal({"steam-chat", "Steam Chat", "chat-open", social_sheet_actions("steam-chat"), 0, false});
+    } else if (action_name == "family-retry") {
+        if (live()) { family_loading_ = true; social_requests_.push_back({"family"}); refresh_social_sheet("steam-family"); }
+    } else if (action_name == "family-create") {
+        start_editor("Family name", "");
+    } else if (action_name == "family-rename") {
+        start_editor("Rename family", family_.name);
+    } else if (action_name == "family-invite") {
+        open_modal({"family-invite", "Invite to family", "family-invite", social_sheet_actions("family-invite"), 0, false});
+    } else if (action_name == "family-shared") {
+        open_modal({"family-shared", "Shared library", "family-shared", social_sheet_actions("family-shared"), 0, false});
+    } else if (action_name.rfind("family-accept-", 0) == 0) {
+        SocialRequest request{"family-action"};
+        request.family_action = "join";
+        request.family_groupid = std::strtoull(action_name.c_str() + 14, nullptr, 10);
+        if (live()) { family_loading_ = true; social_requests_.push_back(request); refresh_social_sheet("steam-family"); }
+    } else if (action_name.rfind("family-invite-", 0) == 0) {
+        SocialRequest request{"family-action"};
+        request.family_action = "invite";
+        request.family_groupid = family_.family_groupid;
+        request.steamid = std::strtoull(action_name.c_str() + 14, nullptr, 10);
+        request.role = 1;
+        close_modal();
+        if (live()) { family_loading_ = true; social_requests_.push_back(request); refresh_social_sheet("steam-family"); }
+    } else if (action_name.rfind("family-member-", 0) == 0 || action_name.rfind("family-pending-", 0) == 0) {
+        const bool pending = action_name.rfind("family-pending-", 0) == 0;
+        SocialRequest request{"family-action"};
+        request.family_action = pending ? "cancel" : "remove";
+        request.family_groupid = family_.family_groupid;
+        request.steamid = std::strtoull(action_name.c_str() + (pending ? 15 : 14), nullptr, 10);
+        if (live()) { family_loading_ = true; social_requests_.push_back(request); refresh_social_sheet("steam-family"); }
+    } else if (action_name == "family-leave" || action_name == "family-delete") {
+        SocialRequest request{"family-action"};
+        request.family_action = action_name == "family-delete" ? "delete" : "remove";
+        request.family_groupid = family_.family_groupid;
+        for (const auto& profile : state_.profiles)
+            if (profile.store == Store::kSteam && profile.active) request.steamid = profile.account_key;
+        if (live()) { family_loading_ = true; social_requests_.push_back(request); refresh_social_sheet("steam-family"); }
+    } else if (action_name == "store-search") {
+        start_editor("Store search", store_list_.search);
+    } else if (action_name == "store-specials" || action_name == "store-wishlist") {
+        if (live()) {
+            store_loading_ = true;
+            social_requests_.push_back({action_name == "store-specials" ? "specials" : "wishlist"});
+            refresh_social_sheet("steam-store");
+        }
+    } else if (action_name.rfind("store-game-", 0) == 0) {
+        store_game_appid_ = static_cast<std::uint32_t>(std::strtoul(action_name.c_str() + 11, nullptr, 10));
+        std::string title = "Steam Store";
+        for (const auto& store_game : store_list_.games) if (store_game.appid == store_game_appid_) title = store_game.name;
+        open_modal({"store-game", title, action_name, social_sheet_actions("store-game"), 0, false});
+    } else if (action_name == "news-retry") {
+        open_news_sheet(state_.navigation.detail_id.value_or(state_.navigation.selected_game_id));
+        close_modal();
+        if (live()) { news_loading_ = true; social_requests_.push_back({"news", news_.appid}); refresh_social_sheet("game-news"); }
+    } else if (action_name == "ach-retry") {
+        if (live()) { achievements_loading_ = true; social_requests_.push_back({"achievements", achievements_.appid}); refresh_social_sheet("game-achievements"); }
+    } else if (action_name == "friends-menu") {
+        open_friends_menu(state_.navigation.detail_id.value_or(state_.navigation.selected_game_id));
+    } else if (action_name.rfind("friends-join-", 0) == 0) {
+        open_join_sheet(std::strtoull(action_name.c_str() + std::strlen("friends-join-"), nullptr, 10));
+    } else if (action_name.rfind("friends-accept-", 0) == 0) {
+        const auto id = std::strtoull(action_name.c_str() + std::strlen("friends-accept-"), nullptr, 10);
+        const Friend* person = find_friend(id);
+        // Accept on the account the request was sent to (owner_name), else the active Steam account.
+        const LiveProfile* sender = nullptr;
+        for (const auto& profile : state_.profiles)
+            if (profile.store == Store::kSteam && profile.has_session && person &&
+                !person->owner_name.empty() && profile.display_name == person->owner_name)
+                sender = &profile;
+        if (!sender)
+            for (const auto& profile : state_.profiles)
+                if (profile.store == Store::kSteam && profile.has_session && profile.active) sender = &profile;
+        if (sender && id) {
+            pending_friend_adds_.push_back({sender->id, sender->display_name, std::to_string(id)});
+            state_.friend_add_status = "Accepting " + (person && !person->name.empty() ? person->name : std::string("request")) +
+                                       " on " + sender->display_name + "\u2026";
+            close_modal();
+            push_notice({"friend-accept-" + std::to_string(id), "Accepting friend request", "", false, kLiveNoticeSeconds, false,
+                         state_.friend_add_status});
+        }
+    } else if (action_name == "friends-add") {
+        while (!state_.navigation.modals.empty()) close_modal();
+        state_.navigation.route = Route::Friends;
+        state_.navigation.friends_filter = 3;
+        state_.navigation.focus_key = "friend-add-code";
     } else if (action_name == "invite-friends") {
         open_invite_sheet(state_.navigation.detail_id.value_or(state_.navigation.selected_game_id));
     } else if (action_name.rfind("invite-friend-", 0) == 0) {
@@ -15715,7 +16206,7 @@ void Simulation::activate() {
         const auto game = state_.navigation.selected_game_id;
         if (live() && !workshop_loading_.contains(game)) {
             workshop_loading_.insert(game);
-            workshop_requests_.push_back(game);
+            workshop_requests_.push_back({game, owner_slot_for(game)});
             refresh_workshop_sheet();
         }
     } else if (action_name == "workshop-apply") {
@@ -15725,6 +16216,7 @@ void Simulation::activate() {
         if (live()) {
             // Always the whole choice: it replaces a saved one, also one that can't be read.
             InstallRequest request{InstallRequestKind::ChangeWorkshop, game};
+            request.owner_slot = owner_slot_for(game);
             // Online: every item, and the choice saved for Offline emulation stays.
             request.workshop_all = workshop_mode(game) == "online";
             if (!request.workshop_all) request.workshop_off = plan.off;
@@ -15744,6 +16236,36 @@ void Simulation::activate() {
             const bool online = workshop_mode(game) == "online";
             for (const auto& entry : listing->items)
                 if (entry.id == item_id && workshop_item_toggles(entry, online)) workshop_choice_[entry.id] = !workshop_item_on(entry, online);
+        }
+    } else if (action_name == "workshop-browse") {
+        const auto game = state_.navigation.selected_game_id;
+        if (workshop_offered(game)) open_workshop_browse(game);
+    } else if (action_name == "workshop-search") {
+        start_editor("Workshop search", workshop_search_);
+    } else if (action_name == "workshop-browse-retry" || action_name == "workshop-browse-more") {
+        const auto game = state_.navigation.selected_game_id;
+        if (live() && !workshop_browse_loading_.contains(game)) {
+            const auto found = workshop_browse_.find(game);
+            const std::uint32_t page = action_name == "workshop-browse-more" && found != workshop_browse_.end()
+                                           ? found->second.page + 1 : 1;
+            workshop_browse_loading_.insert(game);
+            workshop_browse_requests_.push_back({game, owner_slot_for(game), workshop_search_, page});
+            refresh_workshop_browse_sheet();
+        }
+    } else if (action_name.rfind("workshop-browse-item-", 0) == 0) {
+        const auto game = state_.navigation.selected_game_id;
+        const auto item_id = std::strtoull(action_name.c_str() + std::strlen("workshop-browse-item-"), nullptr, 10);
+        const auto found = workshop_browse_.find(game);
+        if (found != workshop_browse_.end() && !workshop_subscribe_pending_.contains(item_id)) {
+            for (const auto& entry : found->second.items) {
+                if (entry.id != item_id) continue;
+                if (live()) {
+                    workshop_subscribe_pending_.insert(item_id);
+                    workshop_subscribe_requests_.push_back({game, owner_slot_for(game), item_id, !entry.subscribed});
+                } else {
+                    UpdateWorkshopSubscribe(game, item_id, !entry.subscribed, "");
+                }
+            }
         }
     } else if (action_name == "game-move") {
         const auto game = state_.navigation.selected_game_id;
@@ -23192,6 +23714,185 @@ void Simulation::open_invite_sheet(GameId game) {
     actions.push_back("invite-play");
     actions.push_back("cancel");
     open_modal({"invite-friends", "Invite friends", "details-invite", std::move(actions), 0, false});
+}
+
+void Simulation::open_friends_menu(GameId game) {
+    std::vector<std::string> actions;
+    for (const auto* person : friends_in_section(1))
+        if (person->lobby_id && friend_game(*person) == game)
+            actions.push_back("friends-join-" + std::to_string(person->steam_id));
+    if (invite_offered(game)) actions.push_back("invite-friends");
+    for (const auto& person : state_.friends)
+        if (person.relationship == 2) actions.push_back("friends-accept-" + std::to_string(person.steam_id));
+    actions.push_back("friends-add");
+    actions.push_back("divider");
+    actions.push_back("family-open");
+    actions.push_back("store-open");
+    if (steam_app_of(game)) {
+        actions.push_back("news-open");
+        actions.push_back("achievements-open");
+        actions.push_back("community-open");
+    }
+    actions.push_back("chat-open");
+    if (actions.size() == 1) actions.insert(actions.begin(), "friends-none");
+    actions.push_back("cancel");
+    open_modal({"friends-menu", "Steam friends", "details-friends-menu", std::move(actions), 0, false});
+}
+
+// PlaydenMulti Steam Families / Store / News / Achievements / Community / Chat sheets.
+std::string Simulation::friend_name_for(std::uint64_t steamid) const {
+    if (const auto* person = find_friend(steamid); person && !person->name.empty()) return person->name;
+    for (const auto& profile : state_.profiles)
+        if (profile.account_key == steamid && !profile.display_name.empty()) return profile.display_name;
+    return "Steam user " + std::to_string(steamid % 100000);
+}
+
+std::vector<std::string> Simulation::social_sheet_actions(const std::string& id) const {
+    std::vector<std::string> actions;
+    if (id == "steam-family") {
+        if (family_loading_ || !family_.loaded) actions.push_back("family-loading");
+        else if (!family_.error.empty()) { actions.push_back("family-error"); actions.push_back("family-retry"); }
+        else {
+            for (const auto& invite : family_.invites_for_me)
+                actions.push_back("family-accept-" + std::to_string(invite.family_groupid));
+            if (!family_.family_groupid) {
+                actions.push_back("family-create");
+            } else {
+                for (const auto& member : family_.members)
+                    actions.push_back("family-member-" + std::to_string(member.steamid));
+                for (const auto& pending : family_.pending_invites)
+                    actions.push_back("family-pending-" + std::to_string(pending.steamid));
+                actions.push_back("family-invite");
+                actions.push_back("family-shared");
+                actions.push_back("family-rename");
+                actions.push_back("family-leave");
+                actions.push_back("family-delete");
+            }
+            actions.push_back("family-retry");
+        }
+    } else if (id == "family-invite") {
+        for (const auto* person : friends_in_section(2))
+            actions.push_back("family-invite-" + std::to_string(person->steam_id));
+        if (actions.empty()) actions.push_back("family-invite-none");
+    } else if (id == "family-shared") {
+        if (family_.shared_apps.empty()) actions.push_back("family-shared-empty");
+        for (const auto& app : family_.shared_apps) actions.push_back("family-shared-" + std::to_string(app.appid));
+    } else if (id == "steam-store") {
+        actions.push_back("store-search");
+        actions.push_back("store-specials");
+        actions.push_back("store-wishlist");
+        if (store_loading_) actions.push_back("store-loading");
+        else if (!store_list_.error.empty() && store_list_.games.empty()) actions.push_back("store-error");
+        else for (const auto& game : store_list_.games) actions.push_back("store-game-" + std::to_string(game.appid));
+    } else if (id == "store-game") {
+        actions = {"store-buy-qr", "store-cart-qr", "store-wishlist-qr"};
+    } else if (id == "game-news") {
+        if (news_loading_ || !news_.loaded) actions.push_back("news-loading");
+        else if (!news_.error.empty() && news_.items.empty()) { actions.push_back("news-error"); actions.push_back("news-retry"); }
+        else for (std::size_t i = 0; i < news_.items.size(); ++i) actions.push_back("news-item-" + std::to_string(i));
+    } else if (id == "game-achievements") {
+        if (achievements_loading_ || !achievements_.loaded) actions.push_back("ach-loading");
+        else if (!achievements_.error.empty() && achievements_.items.empty()) { actions.push_back("ach-error"); actions.push_back("ach-retry"); }
+        else for (std::size_t i = 0; i < achievements_.items.size(); ++i) actions.push_back("ach-item-" + std::to_string(i));
+    } else if (id == "community") {
+        actions = {"community-qr", "chat-qr"};
+    } else if (id == "steam-chat") {
+        actions = {"chat-qr"};
+    }
+    actions.push_back("cancel");
+    return actions;
+}
+
+void Simulation::refresh_social_sheet(const std::string& id) {
+    if (state_.navigation.modals.empty() || state_.navigation.modals.back().id != id) return;
+    auto& modal = state_.navigation.modals.back();
+    const auto prior = modal.action_keys.empty() ? std::string{}
+        : modal.action_keys[static_cast<std::size_t>(std::clamp(modal.focused_action, 0, static_cast<int>(modal.action_keys.size()) - 1))];
+    modal.action_keys = social_sheet_actions(id);
+    const auto found = std::find(modal.action_keys.begin(), modal.action_keys.end(), prior);
+    int focused = found == modal.action_keys.end() ? 0 : static_cast<int>(found - modal.action_keys.begin());
+    const int last = static_cast<int>(modal.action_keys.size()) - 1;
+    while (found == modal.action_keys.end() && focused < last && SheetDecoration(modal.action_keys[static_cast<std::size_t>(focused)]))
+        ++focused;
+    modal.focused_action = focused;
+    state_.navigation.focus_key = modal.action_keys[static_cast<std::size_t>(focused)];
+}
+
+void Simulation::open_family_sheet() {
+    if (live()) { family_loading_ = true; social_requests_.push_back({"family"}); }
+    else if (!family_.loaded) {
+        family_.loaded = true; family_.family_groupid = 42; family_.name = "Home Family"; family_.free_spots = 3;
+        family_.members = {{76561198000000001ULL, 1}};
+        family_.shared_total = 2;
+        family_.shared_apps = {{900009, "Amber Valley"}, {900011, "Paper Satellites"}};
+    }
+    open_modal({"steam-family", "Steam Family", "family-open", social_sheet_actions("steam-family"), 0, false});
+}
+void Simulation::open_store_sheet() {
+    if (live() && store_list_.kind.empty()) { store_loading_ = true; social_requests_.push_back({"specials"}); }
+    else if (!live() && store_list_.kind.empty()) {
+        store_list_.loaded = true; store_list_.kind = "specials";
+        store_list_.games = {{900009, "Amber Valley", "$9.99", "$19.99", 50, false, false},
+                             {900011, "Paper Satellites", "$4.99", {}, 0, false, true}};
+    }
+    open_modal({"steam-store", "Steam Store", "store-open", social_sheet_actions("steam-store"), 0, false});
+}
+void Simulation::open_news_sheet(GameId game) {
+    const auto app = steam_app_of(game);
+    if (live()) { news_loading_ = true; news_ = {}; news_.appid = app; social_requests_.push_back({"news", app}); }
+    else { news_.loaded = true; news_.appid = app; news_.items = {{"Patch 1.1", "https://store.steampowered.com/news/app/" + std::to_string(app), 0, "Steam"}}; }
+    open_modal({"game-news", "News", "news-open", social_sheet_actions("game-news"), 0, false});
+}
+void Simulation::open_achievements_sheet(GameId game) {
+    const auto app = steam_app_of(game);
+    if (live()) { achievements_loading_ = true; achievements_ = {}; achievements_.appid = app; social_requests_.push_back({"achievements", app}); }
+    else { achievements_.loaded = true; achievements_.appid = app; achievements_.items = {{"First Steps", true}, {"Completionist", false}}; achievements_.achieved_count = 1; }
+    open_modal({"game-achievements", "Achievements", "achievements-open", social_sheet_actions("game-achievements"), 0, false});
+}
+
+std::vector<SocialRequest> Simulation::TakeSocialRequests() {
+    std::vector<SocialRequest> out;
+    out.swap(social_requests_);
+    return out;
+}
+void Simulation::UpdateFamily(LiveFamily family) {
+    family_loading_ = false;
+    family_ = std::move(family);
+    refresh_social_sheet("steam-family");
+    rebuild_view();
+}
+void Simulation::UpdateFamilyAction(const std::string& error) {
+    if (!error.empty()) {
+        push_notice({"family-action", "Steam Family", "", false, kLiveNoticeSeconds, true, error});
+        family_loading_ = false;
+        refresh_social_sheet("steam-family");
+        rebuild_view();
+        return;
+    }
+    push_notice({"family-action", "Steam Family updated", "", false, kLiveNoticeSeconds, false,
+                 "Steam accepted it. Refreshing your family…"});
+    family_loading_ = true;
+    social_requests_.push_back({"family"});
+    refresh_social_sheet("steam-family");
+    rebuild_view();
+}
+void Simulation::UpdateStoreList(LiveStoreList list) {
+    store_loading_ = false;
+    store_list_ = std::move(list);
+    refresh_social_sheet("steam-store");
+    rebuild_view();
+}
+void Simulation::UpdateNews(LiveNews news) {
+    news_loading_ = false;
+    news_ = std::move(news);
+    refresh_social_sheet("game-news");
+    rebuild_view();
+}
+void Simulation::UpdateAchievements(LiveAchievements achievements) {
+    achievements_loading_ = false;
+    achievements_ = std::move(achievements);
+    refresh_social_sheet("game-achievements");
+    rebuild_view();
 }
 
 void Simulation::play_online(GameId game, rt::OnlineLaunch online) {

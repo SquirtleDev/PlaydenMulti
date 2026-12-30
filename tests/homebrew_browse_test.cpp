@@ -895,6 +895,12 @@ void account_scopes_browse_each_owner()
     check(account_scope(state.profiles[1]) == "account:steam:profile-2" && is_account_scope("account:gog:profile-1") &&
               !is_account_scope("account:ea:profile-1") && !is_account_scope("steam"),
           "account scopes name store and slot");
+    // Clear sections: accounts grouped Steam (active first) then Epic, after the store scopes.
+    const auto rail = library_rail_entries(state);
+    std::vector<std::string> account_keys;
+    for (const auto& entry : rail) if (entry.kind == RailEntryKind::kAccount) account_keys.push_back(entry.key);
+    check(account_keys == std::vector<std::string>{"account:steam:profile-1", "account:steam:profile-2", "account:epic:profile-1"},
+          "account rail entries are grouped by store, active first");
     check(account_game_count(state, state.profiles[0]) == 2 && account_game_count(state, state.profiles[1]) == 3 &&
               account_game_count(state, state.profiles[2]) == 1,
           "account counts include shared games under each owner");

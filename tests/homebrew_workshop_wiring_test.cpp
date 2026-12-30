@@ -119,7 +119,7 @@ struct Fixture {
         if (!bottle) return std::nullopt;
         return (root / "bottle").string();
       };
-      config.subscriptions = [](const StoredSession&, std::uint32_t app_id, const std::atomic<bool>&) {
+      config.subscriptions = [](const StoredSession&, std::uint32_t app_id, const std::atomic<bool>&, bool) {
         steam::WorkshopSubscriptions subscriptions;
         subscriptions.error = steam::CmError::kNone;
         for (std::uint64_t id : {1, 2}) {

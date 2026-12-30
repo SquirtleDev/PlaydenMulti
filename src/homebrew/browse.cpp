@@ -144,6 +144,17 @@ std::vector<const LiveProfile*> saved_accounts(const State& state)
     for (const LiveProfile& profile : state.profiles)
         if (profile.has_session)
             result.push_back(&profile);
+    // Clear rail sections (PlaydenMulti): grouped by store, the active account first in its store,
+    // then by name, so 25+ accounts stay scannable instead of profile-creation order.
+    const auto store_rank = [](Store store) {
+        return store == Store::kSteam ? 0 : store == Store::kEpic ? 1 : store == Store::kGog ? 2 : 3;
+    };
+    std::stable_sort(result.begin(), result.end(), [&](const LiveProfile* a, const LiveProfile* b) {
+        if (store_rank(a->store) != store_rank(b->store)) return store_rank(a->store) < store_rank(b->store);
+        if (a->active != b->active) return a->active;
+        return FoldLibraryText(a->display_name.empty() ? a->id : a->display_name) <
+               FoldLibraryText(b->display_name.empty() ? b->id : b->display_name);
+    });
     return result;
 }
 

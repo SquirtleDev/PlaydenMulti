@@ -288,4 +288,128 @@ std::optional<WorkshopItem> ParsePublishedFileDetails(const std::vector<std::uin
   return found;
 }
 
+std::vector<std::uint8_t> WorkshopBrowseRequest(std::uint32_t app_id, std::uint32_t page, const std::string& search) {
+  const std::string text = SanitiseWorkshopText(search, kWorkshopSearchBytes);
+  proto::Writer request;
+  // EPublishedFileQueryType: RankedByTextSearch=12 with text, else RankedByTotalUniqueSubscriptions=9.
+  request.AddVarint(1, text.empty() ? 9 : 12);
+  request.AddVarint(2, page == 0 ? 1 : page);
+  request.AddVarint(3, kWorkshopBrowsePageSize);
+  request.AddVarint(4, app_id);  // creator_appid
+  request.AddVarint(5, app_id);  // appid (consumer)
+  if (!text.empty()) request.AddString(11, text);
+  request.AddVarint(12, 0);  // filetype: items
+  request.AddVarint(17, 0);  // return_vote_data
+  request.AddVarint(18, 0);  // return_tags
+  request.AddVarint(19, 0);  // return_kv_tags
+  request.AddVarint(20, 0);  // return_previews
+  request.AddVarint(21, 0);  // return_children
+  request.AddVarint(22, 0);  // return_short_description
+  request.AddVarint(37, 1);  // return_details
+  return request.bytes();
+}
+
+std::optional<std::vector<WorkshopItem>> ParseWorkshopBrowse(const std::vector<std::uint8_t>& reply,
+                                                             std::uint32_t app_id, std::uint32_t* total) {
+  if (total) *total = 0;
+  if (reply.size() > kMaximumReplyBytes) return std::nullopt;
+  std::vector<WorkshopItem> items;
+  std::set<std::uint64_t> seen;
+  proto::Reader top(reply, ReplyLimits());
+  proto::Field field;
+  while (top.Next(&field)) {
+    if (field.number == 1 && field.wire_type == proto::WireType::kVarint) {
+      if (total) *total = field.value > UINT32_MAX ? UINT32_MAX : static_cast<std::uint32_t>(field.value);
+      continue;
+    }
+    if (field.number != 2 || field.wire_type != proto::WireType::kLengthDelimited) continue;
+    proto::Reader details;
+    if (!top.Submessage(field, &details)) return std::nullopt;
+    WorkshopItem item;
+    std::uint64_t result = 1;
+    ReadDetails(details, &item, &result);
+    if (!details.ok()) continue;
+    if (item.id == 0 || result != 1 || item.banned) continue;
+    if (item.consumer_appid != 0 && item.consumer_appid != app_id) continue;
+    if (item.file_type != 0) continue;
+    if (!seen.insert(item.id).second) continue;
+    items.push_back(std::move(item));
+  }
+  if (!top.ok()) return std::nullopt;
+  return items;
+}
+
+WorkshopBrowse FetchWorkshopBrowse(const WorkshopSessionRunner& run, std::uint32_t app_id, std::uint32_t page,
+                                   const std::string& search, const std::atomic<bool>& cancel,
+                                   const WorkshopLog& log) {
+  WorkshopBrowse out;
+  out.page = page == 0 ? 1 : page;
+  if (app_id == 0 || !run) return out;
+  bool damaged = false;
+  const auto error = run([&](const CmClient::ServiceCall& call, std::uint64_t) {
+    if (cancel.load()) return CmError::kCanceled;
+    std::vector<std::uint8_t> reply;
+    const auto called = call("PublishedFile.QueryFiles#1", WorkshopBrowseRequest(app_id, out.page, search), &reply,
+                             &out.eresult);
+    if (called != CmError::kNone) return called;
+    auto items = ParseWorkshopBrowse(reply, app_id, &out.total);
+    if (!items) { damaged = true; return CmError::kProtocol; }
+    out.items = std::move(*items);
+    return CmError::kNone;
+  });
+  out.error = error;
+  if (error != CmError::kNone) out.items.clear();
+  if (log)
+    log(std::string(error == CmError::kNone ? "workshop browse read" : damaged ? "workshop browse damaged"
+                                                                               : "workshop browse failed") +
+        " " + ErrorText(error, out.eresult) + " page=" + std::to_string(out.page) +
+        " total=" + std::to_string(out.total) + " kept=" + std::to_string(out.items.size()) +
+        (search.empty() ? "" : " search"));
+  return out;
+}
+
+WorkshopBrowse FetchWorkshopBrowse(CmClient& client, const StoredSession& session, std::uint32_t app_id,
+                                   std::uint32_t page, const std::string& search,
+                                   const std::atomic<bool>& cancel, const WorkshopLog& log) {
+  const WorkshopSessionRunner run = [&](const auto& work) {
+    return client.WithServiceSession(session, kDeadlineMs, cancel, work);
+  };
+  return FetchWorkshopBrowse(run, app_id, page, search, cancel, log);
+}
+
+std::vector<std::uint8_t> WorkshopSubscribeRequest(std::uint64_t item_id, std::uint32_t app_id) {
+  proto::Writer request;
+  request.AddVarint(1, item_id);   // publishedfileid
+  request.AddVarint(2, 0);         // list_type: subscriptions
+  request.AddVarint(3, app_id);    // appid
+  request.AddVarint(4, 0);         // notify_client
+  return request.bytes();
+}
+
+CmError SetWorkshopSubscribed(const WorkshopSessionRunner& run, std::uint32_t app_id, std::uint64_t item_id,
+                              bool subscribed, int* eresult, const WorkshopLog& log) {
+  if (eresult) *eresult = 0;
+  if (app_id == 0 || item_id == 0 || !run) return CmError::kProtocol;
+  int result = 0;
+  const auto error = run([&](const CmClient::ServiceCall& call, std::uint64_t) {
+    std::vector<std::uint8_t> reply;
+    return call(subscribed ? "PublishedFile.Subscribe#1" : "PublishedFile.Unsubscribe#1",
+                WorkshopSubscribeRequest(item_id, app_id), &reply, &result);
+  });
+  if (eresult) *eresult = result;
+  if (log)
+    log(std::string(subscribed ? "workshop subscribe " : "workshop unsubscribe ") +
+        (error == CmError::kNone ? "done" : "failed") + " " + ErrorText(error, result));
+  return error;
+}
+
+CmError SetWorkshopSubscribed(CmClient& client, const StoredSession& session, std::uint32_t app_id,
+                              std::uint64_t item_id, bool subscribed, int* eresult,
+                              const std::atomic<bool>& cancel, const WorkshopLog& log) {
+  const WorkshopSessionRunner run = [&](const auto& work) {
+    return client.WithServiceSession(session, kDeadlineMs, cancel, work);
+  };
+  return SetWorkshopSubscribed(run, app_id, item_id, subscribed, eresult, log);
+}
+
 }  // namespace playden::steam

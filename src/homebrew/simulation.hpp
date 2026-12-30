@@ -220,6 +220,82 @@ struct LiveWorkshopItems {
     std::vector<std::uint64_t> saved_off;  // the saved choice, sorted
     bool truncated = false;
 };
+// PlaydenMulti Workshop browse/search: one page of a game's Workshop, and the
+// requests the sheet makes (listing/browse/subscribe all carry the owner slot).
+struct LiveWorkshopBrowseItem {
+    std::uint64_t id = 0;
+    std::string title;
+    std::uint64_t file_size = 0;
+    bool subscribed = false;
+    bool legacy = false;
+};
+struct LiveWorkshopBrowse {
+    GameId game_id;
+    std::string error;
+    std::vector<LiveWorkshopBrowseItem> items;
+    std::uint32_t total = 0;
+    std::uint32_t page = 1;
+    std::string search;
+};
+struct WorkshopRequest {
+    GameId game_id;
+    std::string owner_slot;
+    bool operator==(const WorkshopRequest& other) const { return game_id == other.game_id && owner_slot == other.owner_slot; }
+};
+struct WorkshopBrowseRequest {
+    GameId game_id;
+    std::string owner_slot;
+    std::string search;
+    std::uint32_t page = 1;
+};
+struct WorkshopSubscribeRequest {
+    GameId game_id;
+    std::string owner_slot;
+    std::uint64_t item_id = 0;
+    bool subscribed = false;
+};
+// PlaydenMulti Steam Families / Store / News / Achievements (social_store backend).
+struct LiveFamilyMember { std::uint64_t steamid = 0; std::uint64_t role = 0; };
+struct LiveFamilyInvite { std::uint64_t family_groupid = 0; std::uint64_t inviter = 0; std::uint64_t role = 0; bool awaiting_2fa = false; };
+struct LiveSharedApp { std::uint32_t appid = 0; std::string name; };
+struct LiveFamily {
+    bool loaded = false;
+    std::string error;
+    std::uint64_t family_groupid = 0;
+    std::string name;
+    bool not_member = false;
+    std::uint32_t free_spots = 0;
+    std::vector<LiveFamilyMember> members;
+    std::vector<LiveFamilyMember> pending_invites;
+    std::vector<LiveFamilyInvite> invites_for_me;
+    std::vector<LiveSharedApp> shared_apps;
+    std::size_t shared_total = 0;
+};
+struct LiveStoreGame {
+    std::uint32_t appid = 0; std::string name; std::string price; std::string was_price;
+    int discount_percent = 0; bool is_free = false; bool wishlisted = false;
+};
+struct LiveStoreList {
+    bool loaded = false; std::string error; std::string kind; std::string search;
+    std::vector<LiveStoreGame> games;
+};
+struct LiveNewsItem { std::string title; std::string url; std::uint64_t date = 0; std::string feed; };
+struct LiveNews { bool loaded = false; std::string error; std::uint32_t appid = 0; std::vector<LiveNewsItem> items; };
+struct LiveAchievement { std::string display; bool achieved = false; };
+struct LiveAchievements {
+    bool loaded = false; std::string error; std::uint32_t appid = 0;
+    std::vector<LiveAchievement> items; std::size_t achieved_count = 0;
+};
+struct SocialRequest {
+    std::string kind;  // family, family-action, specials, search, wishlist, news, achievements
+    std::uint32_t appid = 0;
+    std::string search;
+    std::string family_action;  // create/invite/join/remove/cancel/rename/delete
+    std::uint64_t family_groupid = 0;
+    std::uint64_t steamid = 0;
+    std::uint64_t role = 1;
+    std::string name;
+};
 // A recent finished download, listed in Downloads after the queue.
 struct LiveCompletedDownload {
     GameId game_id;
@@ -1696,8 +1772,18 @@ public:
     [[nodiscard]] std::vector<DownloadServerRequest> TakeDownloadServerRequests();
     // Live mode: the games whose Workshop items the sheet asks for (it opened, or Try again), oldest first; and the
     // listing worker's answer for one, which the open sheet shows at once.
-    [[nodiscard]] std::vector<GameId> TakeWorkshopRequests();
+    [[nodiscard]] std::vector<WorkshopRequest> TakeWorkshopRequests();
     void UpdateWorkshopItems(LiveWorkshopItems listing);
+    [[nodiscard]] std::vector<WorkshopBrowseRequest> TakeWorkshopBrowseRequests();
+    void UpdateWorkshopBrowse(LiveWorkshopBrowse browse);
+    [[nodiscard]] std::vector<WorkshopSubscribeRequest> TakeWorkshopSubscribeRequests();
+    void UpdateWorkshopSubscribe(GameId game, std::uint64_t item_id, bool subscribed, const std::string& error);
+    [[nodiscard]] std::vector<SocialRequest> TakeSocialRequests();
+    void UpdateFamily(LiveFamily family);
+    void UpdateFamilyAction(const std::string& error);
+    void UpdateStoreList(LiveStoreList list);
+    void UpdateNews(LiveNews news);
+    void UpdateAchievements(LiveAchievements achievements);
     // Live mode: the folder holding install.log, auth.log and launch.log for the log viewer.
     void SetLogDirectory(std::filesystem::path directory);
     // Live mode: the drives installs can use and the one new installs go to.
@@ -2076,8 +2162,25 @@ private:
     // waiting for one, the requests for the controller, and what the player changed (on?) while the sheet is open.
     std::map<GameId, std::pair<std::uint64_t, LiveWorkshopItems>> workshop_items_;
     std::set<GameId> workshop_loading_;
-    std::vector<GameId> workshop_requests_;
+    std::vector<WorkshopRequest> workshop_requests_;
     std::map<std::uint64_t, bool> workshop_choice_;
+    // PlaydenMulti browse sheet: last page per game, loading, pending requests, search text.
+    std::map<GameId, LiveWorkshopBrowse> workshop_browse_;
+    std::set<GameId> workshop_browse_loading_;
+    std::vector<WorkshopBrowseRequest> workshop_browse_requests_;
+    std::vector<WorkshopSubscribeRequest> workshop_subscribe_requests_;
+    std::set<std::uint64_t> workshop_subscribe_pending_;
+    std::string workshop_search_;
+    LiveFamily family_;
+    bool family_loading_ = false;
+    LiveStoreList store_list_;
+    bool store_loading_ = false;
+    LiveNews news_;
+    bool news_loading_ = false;
+    LiveAchievements achievements_;
+    bool achievements_loading_ = false;
+    std::vector<SocialRequest> social_requests_;
+    std::uint32_t store_game_appid_ = 0;
     bool page_under_install_sheet_ = false;  // while the page behind the install sheet is built
     // Live: the version (branch) chosen in the install sheet for this one install (empty: public).
     std::string install_version_;
@@ -2862,6 +2965,14 @@ private:
     void open_join_sheet(std::uint64_t steam_id);
     void open_friend_game(GameId game);  // a friend's game page, from the Friends tab
     void open_invite_sheet(GameId game);
+    void open_friends_menu(GameId game);  // PlaydenMulti: join/invite/accept/add in one controller sheet
+    void open_family_sheet();
+    void open_store_sheet();
+    void open_news_sheet(GameId game);
+    void open_achievements_sheet(GameId game);
+    void refresh_social_sheet(const std::string& id);
+    std::vector<std::string> social_sheet_actions(const std::string& id) const;
+    std::string friend_name_for(std::uint64_t steamid) const;
     // Join and Invite: Play with what the online bridge does once.
     void play_online(GameId game, playden::runtime::OnlineLaunch online);
     void seed_friends_scenario();
@@ -3056,6 +3167,10 @@ private:
     [[nodiscard]] std::string workshop_library_hint() const;
     void open_workshop_items(GameId id);
     void refresh_workshop_sheet();
+    void open_workshop_browse(GameId id);
+    void refresh_workshop_browse_sheet();
+    [[nodiscard]] std::vector<std::string> workshop_browse_actions(GameId id) const;
+    [[nodiscard]] LiveWorkshopBrowse fixture_workshop_browse(GameId id) const;
     [[nodiscard]] std::vector<std::string> workshop_sheet_actions(GameId id) const;
     // Fixture mode: a synthetic listing with an item in each state.
     [[nodiscard]] LiveWorkshopItems fixture_workshop_items(GameId id) const;

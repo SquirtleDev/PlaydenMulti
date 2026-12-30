@@ -218,7 +218,7 @@ void TestService() {
     if (app == kApp) return fixture.prefix.string();
     return std::nullopt;
   };
-  config.subscriptions = [&](const StoredSession& session, std::uint32_t, const std::atomic<bool>& cancel) {
+  config.subscriptions = [&](const StoredSession& session, std::uint32_t, const std::atomic<bool>& cancel, bool) {
     ++asked;
     CHECK(session.refresh_token == "r");
     entered = true;
@@ -312,6 +312,63 @@ void TestService() {
   for (const auto& line : logs) CHECK(line.find("Secret") == std::string::npos && line.find(fixture.root.string()) == std::string::npos);
 }
 
+
+// PlaydenMulti: browse/subscribe run on the owning account's session only; a missing
+// owner sign-in is kNoSession and never falls back to the active account.
+void TestBrowseSubscribeOwner() {
+  Fixture fixture;
+  Sessions sessions;  // active account steam id 1
+  WorkshopListingConfig config;
+  config.bottle = [&fixture](std::uint32_t) -> std::optional<std::string> { return fixture.prefix.string(); };
+  config.slot_session = [](const std::string& slot) -> std::optional<StoredSession> {
+    if (slot == "profile-2") return StoredSession{2, "", "r2", "a2", {}};
+    return std::nullopt;
+  };
+  std::atomic<std::uint64_t> browse_account{0}, subscribe_account{0};
+  std::atomic<bool> browse_owner{false}, subscribe_owner{false};
+  config.browse = [&](const StoredSession& session, std::uint32_t, std::uint32_t page, const std::string& search,
+                      const std::atomic<bool>&, bool owner) {
+    browse_account = session.steam_id;
+    browse_owner = owner;
+    WorkshopBrowse browse;
+    browse.error = CmError::kNone;
+    browse.page = page;
+    browse.total = 1;
+    browse.items = {Item(9, 99, 1, 10, search.empty() ? "Mod" : search)};
+    return browse;
+  };
+  config.subscribe = [&](const StoredSession& session, std::uint32_t, std::uint64_t, bool,
+                         const std::atomic<bool>&, bool owner) {
+    subscribe_account = session.steam_id;
+    subscribe_owner = owner;
+    return CmError::kNone;
+  };
+  WorkshopListingService service(sessions, config);
+  service.RequestBrowse(kApp, "profile-2", "cool", 1);
+  service.RequestSubscribe(kApp, "profile-2", 9, true);
+  std::vector<WorkshopBrowseResult> browsed;
+  std::vector<WorkshopSubscribeResult> subscribed;
+  for (int i = 0; i < 3000 && (browsed.empty() || subscribed.empty()); ++i) {
+    for (auto& r : service.PumpBrowse()) browsed.push_back(std::move(r));
+    for (auto& r : service.PumpSubscribe()) subscribed.push_back(std::move(r));
+    std::this_thread::sleep_for(1ms);
+  }
+  CHECK(browsed.size() == 1 && browsed[0].error == WorkshopListingError::kNone && browsed[0].items.size() == 1);
+  CHECK(subscribed.size() == 1 && subscribed[0].error == WorkshopListingError::kNone && subscribed[0].subscribed);
+  CHECK(browse_account == 2 && browse_owner && subscribe_account == 2 && subscribe_owner);
+  // Missing owner slot: no session, active account untouched.
+  browse_account = 0;
+  service.RequestBrowse(kApp, "profile-9", "", 1);
+  browsed.clear();
+  for (int i = 0; i < 3000 && browsed.empty(); ++i) {
+    for (auto& r : service.PumpBrowse()) browsed.push_back(std::move(r));
+    std::this_thread::sleep_for(1ms);
+  }
+  CHECK(browsed.size() == 1 && browsed[0].error == WorkshopListingError::kNoSession && browse_account == 0);
+  service.Shutdown();
+}
+
+
 }  // namespace
 
 int main() {
@@ -320,6 +377,7 @@ int main() {
   TestHeldItems();
   TestSteamClientItem();
   TestService();
+  TestBrowseSubscribeOwner();
   if (failures) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
     return 1;
