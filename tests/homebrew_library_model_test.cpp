@@ -6361,6 +6361,16 @@ void merged_all_accounts_library() {
     check(find_game(model, SteamId(20)) != nullptr && find_game(model, playden::GameId::Epic("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) != nullptr,
           "remaining owners kept after prune");
     check(find_game(model, SteamId(10)) != nullptr, "active game untouched by prune");
+    // Resync replace: a fresher snapshot missing games drops the stale ones, others stay.
+    model.SetProfiles({{playden::Store::kSteam, "profile-1", "MainSteam", false, true, 1},
+                       {playden::Store::kEpic, "profile-1", "EpicMain", false, true, 2}});
+    model.ReplaceMergedLibrary(playden::Store::kSteam, {game(SteamId(20), "B One")}, "profile-1", "MainSteam");
+    check(find_game(model, SteamId(20)) != nullptr, "resync keeps still-owned game");
+    check(find_game(model, SteamId(21)) == nullptr, "resync drops game gone from snapshot");
+    check(find_game(model, playden::GameId::Epic("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) != nullptr,
+          "resync one account keeps other accounts");
+    model.ReplaceMergedLibrary(playden::Store::kSteam, {}, "profile-1", "MainSteam");
+    check(find_game(model, SteamId(20)) == nullptr, "empty snapshot clears stale owner games");
 }
 
 int main() {
