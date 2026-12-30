@@ -93,10 +93,14 @@ std::uint64_t CmFriendsSource::ResolveVanity(const std::string& name, const std:
   const auto begin = open + 11;
   const auto end = body.find("</steamID64>", begin);
   if (end == std::string::npos) return 0;
-  try {
-    const auto id = std::stoull(body.substr(begin, end - begin));
-    return (id >> 52) == 0x011 ? id : 0;
-  } catch (...) { return 0; }
+  const std::string digits = body.substr(begin, end - begin);
+  if (digits.empty() || digits.size() > 20) return 0;
+  std::uint64_t id = 0;
+  for (char c : digits) {
+    if (c < '0' || c > '9') return 0;
+    id = id * 10 + static_cast<std::uint64_t>(c - '0');
+  }
+  return (id >> 52) == 0x011 ? id : 0;
 }
 
 }  // namespace playden::steam
