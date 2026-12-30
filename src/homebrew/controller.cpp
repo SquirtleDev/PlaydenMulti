@@ -501,7 +501,10 @@ void Controller::RefreshProfiles() {
       if (key != 0 && store.SetAccountKey(ProfileStoreOf(which), slot.id, key, &error)) changed = true;
     }
   }
-  if (!changed && merged_once_) return;
+  // Even with no profile change, a cache file may have been rewritten (active account
+  // refreshed then switched away in another run, Epic claims, hand-copied cache): re-check
+  // cache stats about every 2s of ticks instead of trusting the account set forever.
+  if (!changed && merged_once_ && !merged_force_ && (++merged_stat_tick_ % 120) != 0) return;
   profiles_dirty_ = false;
   std::vector<LiveProfile> out;
   for (const Store which : {Store::kSteam, Store::kEpic, Store::kGog})
@@ -516,11 +519,30 @@ void Controller::RefreshProfiles() {
   // Skip the reload when the saved-account set is unchanged: a non-active account's cache
   // only changes while it is active, and switching changes the signature (active flags).
   std::string signature;
-  for (const auto& profile : out)
-    signature += std::to_string(static_cast<int>(profile.store)) + ":" + profile.id + ":" +
-                 std::to_string(profile.account_key) + (profile.active ? ":a:" : ":s:") +
-                 (profile.has_session ? "1:" : "0:") + profile.display_name + "\n";
-  if (!merged_once_ || signature != merged_signature_) {
+  {
+    // Cache-file size+mtime per account: a rewritten cache must reload even when the
+    // saved-account set is identical (the stale/missing-games sync bug).
+    std::map<std::string, std::int64_t> cache_stat;
+    Storage storage(profile_root_);
+    if (auto listed = storage.ListFiles(); listed.ok())
+      for (const auto& file : listed.value()) cache_stat[file.name] = file.modified_ns;
+    for (const auto& profile : out) {
+      signature += std::to_string(static_cast<int>(profile.store)) + ":" + profile.id + ":" +
+                   std::to_string(profile.account_key) + (profile.active ? ":a:" : ":s:") +
+                   (profile.has_session ? "1:" : "0:") + profile.display_name;
+      if (!profile.active && profile.account_key != 0) {
+        const char* prefix = profile.store == Store::kEpic ? "library-epic-"
+                             : profile.store == Store::kGog ? "library-gog-" : "library-";
+        const auto found = cache_stat.find(prefix + std::to_string(profile.account_key) + ".cache");
+        signature += found == cache_stat.end()
+                         ? ":nocache"
+                         : ":" + std::to_string(found->second);
+      }
+      signature += "\n";
+    }
+  }
+  if (!merged_once_ || merged_force_ || signature != merged_signature_) {
+    merged_force_ = false;
     merged_signature_ = signature;
     std::vector<std::pair<Store, std::string>> valid_owners;
     for (const auto& profile : out)
@@ -572,9 +594,9 @@ void Controller::RefreshProfiles() {
     load_jobs();
     for (const pthread_t thread : threads) pthread_join(thread, nullptr);
     for (auto& job : jobs)
-      if (job.snapshot && !job.snapshot->games.empty())
-        model_.MergeCachedLibrary(job.profile->store, std::move(job.snapshot->games), job.profile->id,
-                                  job.profile->display_name);
+      if (job.snapshot)  // empty snapshot clears that owner's stale games; load failure keeps old
+        model_.ReplaceMergedLibrary(job.profile->store, std::move(job.snapshot->games), job.profile->id,
+                                    job.profile->display_name);
     merged_once_ = true;
   }
 }
@@ -750,6 +772,22 @@ void Controller::Tick() {
     if (request.action == ServiceAction::AddProfile || request.action == ServiceAction::SwitchProfile ||
         request.action == ServiceAction::RemoveProfile) {
       HandleProfileAction(request);
+      continue;
+    }
+    if (request.action == ServiceAction::ResyncAllAccounts || request.action == ServiceAction::ResyncAccount) {
+      // Force merged-cache reload (all accounts, or the scoped one via the same reload) and
+      // refresh every active store live. Non-active logins are never used in the background:
+      // their games resync from cache here and live next time that account is active.
+      merged_force_ = true;
+      profiles_dirty_ = true;
+      RefreshProfiles();
+      if (library_) library_->Refresh();
+      for (const Store which : {Store::kEpic, Store::kGog})
+        if (auto* other = FindOtherAccount(which); other && other->established == AuthState::SignedIn)
+          OtherAccountAction(*other, ServiceAction::RefreshLibrary);
+      model_.ProfileNotice(request.action == ServiceAction::ResyncAllAccounts ? "Resyncing all accounts"
+                                                                             : "Resyncing account",
+                           "Merged library reloaded; active accounts refresh live.", false);
       continue;
     }
     // Another store's account acts through its own driver; a store without one has nothing to act on.
