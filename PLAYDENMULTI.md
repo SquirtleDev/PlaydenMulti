@@ -13,6 +13,13 @@ multi-account switching for Steam, Epic and GOG. Same app title `FAKE77031`, sam
   session file atomically (0600), and signs in immediately in the same session (Add opens the sign-in prompt;
   switching a saved account restores it now). No restart, no dead empty slot.
 - Switching is blocked while a game is running or a download is active.
+- Downloads don't need switching: installing or updating a game owned by another
+  saved account runs with that account's saved sign-in, in the same queue as
+  active-account downloads, so games from every account can be queued at once.
+  The active account stays signed in (Steam owner downloads use a separate
+  connection); rotated Epic/GOG tokens save back to the owning slot only. If the
+  owning sign-in is missing, the job waits instead of downloading as the active
+  account. Playing an installed game still uses the active account.
 - Unlimited slots (3+ Steam accounts verified in the profile-store fixture).
 - Library: **All** is the merged library of every saved account (the default). With two or
   more saved accounts the Library rail also lists each account (Steam/Epic/GOG) with its game

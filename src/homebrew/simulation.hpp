@@ -140,6 +140,9 @@ struct InstallRequest {
     // ChangeWorkshop in Online: Steam installs every subscription, so every item is on for the job and the choice
     // saved for Offline emulation stays as it is (workshop_off is not sent).
     bool workshop_all = false;
+    // PlaydenMulti: the saved account slot that owns the game when it isn't the active
+    // account. The download runs with that account's saved sign-in; no switching.
+    std::string owner_slot;
 };
 // Game maintenance the details page offers (simulated in fixture mode). RepairPublisher takes a
 // publisher's files out of the game folder and places them again (publisher games only).
@@ -961,7 +964,8 @@ struct Game {
     bool art_pending = false;
     bool art_failed = false;
     // Merged all-accounts library: which saved account owns this copy. owned_by_active=false
-    // means it came from a non-active account's cached library; Play/Install switches first.
+    // means it came from a non-active account's cached library; downloads route to that
+    // account's saved sign-in (no switch), Play still switches first.
     bool owned_by_active = true;
     std::string owner_name;
     std::string owner_slot;
@@ -2625,6 +2629,8 @@ private:
     // What an update needs on its game's drive, as its request carries it for the drive to reserve: the changed files'
     // bytes it stages beside the game, when measured; empty while unknown (the download checks the room itself).
     [[nodiscard]] std::optional<std::uint64_t> update_reserve_bytes(GameId id) const;
+    // PlaydenMulti: non-active owner slot a download of `id` routes to (empty: active).
+    [[nodiscard]] std::string owner_slot_for(GameId id) const;
 
     // The screen opened (`forced` false: only a store whose last full check is a day old) or Check for updates:
     // every store with an account, or one.

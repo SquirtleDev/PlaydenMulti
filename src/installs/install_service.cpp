@@ -237,6 +237,11 @@ constexpr const char* kTooManyWorkshopOff = "Playden can keep at most 1,000 Work
 InstallOptions Registrable(InstallOptions options, const GameId& game) {
   if (!ValidOptionValue(options.language)) options.language.clear();
   if (!ValidOptionValue(options.branch)) options.branch.clear();
+  // PlaydenMulti: an owner slot id as ProfileStore mints them; anything else is dropped
+  // (the job then uses the active account, as before owner routing).
+  if (options.owner_slot.empty() || options.owner_slot.size() > 64 ||
+      options.owner_slot.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
+    options.owner_slot.clear();
   auto& excluded = options.excluded_dlc;
   excluded.erase(std::remove_if(excluded.begin(), excluded.end(),
                                 [&game](const GameId& dlc) { return !dlc.valid() || dlc.store != game.store || dlc == game; }),
@@ -296,7 +301,7 @@ struct RegistryEntry {
 // Workshop items only, with "\twsoff=<id>,<id>" (possibly empty) when it carries the player's choice (InstallOptions::workshop,
 // workshop_off; an older Playden skips both and updates the game), or "\twsall" for one with every item on (InstallOptions::
 // workshop_all; an older Playden keeps the saved choice), "\tdrmexe" for an update that downloads the DRM programs again
-// (InstallOptions::restore_drm_programs; an older Playden runs a plain update), its estimate as "\test=<bytes>", and "\tfinished=<unix seconds>" for a moved game's install time. Fields
+// (InstallOptions::restore_drm_programs; an older Playden runs a plain update), "\town=<slot>" for a job downloading with a non-active saved account (PlaydenMulti owner routing; an older Playden skips it and uses the active account), its estimate as "\test=<bytes>", and "\tfinished=<unix seconds>" for a moved game's install time. Fields
 // after the install bytes may come in any order, and
 // unknown ones are skipped. The key is ToKey: a Steam game's app ID, "gog-<id>" for a GOG game, "local-<uuid>" for an
 // imported game.
@@ -324,7 +329,7 @@ std::optional<RegistryEntry> ParseRegistryLine(std::string_view line) {
       const auto field = fields.substr(0, tab);
       fields = tab == std::string_view::npos ? std::string_view{} : fields.substr(tab + 1);
       constexpr std::string_view kLanguage = "lang=", kBranch = "branch=", kMove = "move=", kFrom = "from=",
-                                 kFinished = "finished=", kNoDlc = "nodlc=", kEstimate = "est=", kWorkshopOff = "wsoff=";
+                                 kFinished = "finished=", kNoDlc = "nodlc=", kEstimate = "est=", kWorkshopOff = "wsoff=", kOwner = "own=";
       if (field == "paused") entry.paused = true;
       else if (field.substr(0, kMove.size()) == kMove && ValidVolumeId(field.substr(kMove.size())))
         entry.move_to = std::string(field.substr(kMove.size()));
@@ -352,6 +357,7 @@ std::optional<RegistryEntry> ParseRegistryLine(std::string_view line) {
       }
       else if (field.substr(0, kLanguage.size()) == kLanguage) entry.options.language = std::string(field.substr(kLanguage.size()));
       else if (field.substr(0, kBranch.size()) == kBranch) entry.options.branch = std::string(field.substr(kBranch.size()));
+      else if (field.substr(0, kOwner.size()) == kOwner) entry.options.owner_slot = std::string(field.substr(kOwner.size()));
       else if (field.substr(0, kEstimate.size()) == kEstimate) {
         const auto text = field.substr(kEstimate.size());
         std::uint64_t bytes = 0;
@@ -751,6 +757,7 @@ bool InstallService::SaveRegistry() {
     std::string fields = waits ? "\tpaused" : "";
     if (!job.options.language.empty()) fields += "\tlang=" + job.options.language;
     if (!job.options.branch.empty()) fields += "\tbranch=" + job.options.branch;
+    if (!job.options.owner_slot.empty()) fields += "\town=" + job.options.owner_slot;
     for (std::size_t index = 0; index < job.options.excluded_dlc.size(); ++index)
       fields += (index ? "," : "\tnodlc=") + ToKey(job.options.excluded_dlc[index]);
     // Also with nothing left out: turning every DLC on is a choice too.

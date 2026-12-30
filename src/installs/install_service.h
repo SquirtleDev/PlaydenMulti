@@ -73,8 +73,14 @@ struct InstallOptions {
   // An update of an Epic (#1484) or EA game that installs it in `language` instead: that language's files are added and
   // the old one's removed, and the record keeps the new language. Otherwise an update keeps the record's language.
   bool language_choice = false;
+  // PlaydenMulti: the saved account slot that owns this game when it isn't the active
+  // account (profiles/<store>/<slot>). The store's runner downloads with that slot's
+  // saved sign-in for this job only; the active account never switches and its login
+  // is untouched. Empty: the active account owns it (or no owner is known).
+  std::string owner_slot;
   bool operator==(const InstallOptions& other) const {
     return language == other.language && branch == other.branch && excluded_dlc == other.excluded_dlc &&
+           owner_slot == other.owner_slot &&
            language_choice == other.language_choice &&
            dlc_choice == other.dlc_choice && workshop == other.workshop && workshop_off == other.workshop_off &&
            workshop_all == other.workshop_all && restore_drm_programs == other.restore_drm_programs;

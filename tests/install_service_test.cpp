@@ -58,7 +58,8 @@ class Runner final : public SessionInstallRunner {
   std::vector<std::string> removed;
   std::vector<std::string> install_roots;
   std::vector<InstallOptions> install_options;
-  Result InstallApp(const StoredSession&, std::uint32_t, const std::string& root, const InstallOptions& options,
+  std::vector<std::uint64_t> install_sessions;
+  Result InstallApp(const StoredSession& session, std::uint32_t, const std::string& root, const InstallOptions& options,
                     const std::atomic<bool>& cancel,
                  const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
                  const std::function<void(InstallStep)>& step) override {
@@ -67,6 +68,7 @@ class Runner final : public SessionInstallRunner {
       std::lock_guard<std::mutex> lock(mutex);
       install_roots.push_back(root);
       install_options.push_back(options);
+      install_sessions.push_back(session.steam_id);
     }
     if (unreachable > 0) {
       --unreachable;
@@ -2272,6 +2274,81 @@ void UsbDrivesChangePlaces(const std::filesystem::path& base) {
   service.Shutdown();
 }
 
+
+// PlaydenMulti owner routing: a job with owner_slot downloads with that slot's session
+// (never the active account's), the slot survives a restart in the registry, and a
+// missing slot session waits instead of falling back to the active account.
+void OwnerRoutedDownloadUsesSlotSession(const std::filesystem::path& root) {
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+  Sessions sessions;  // active account: steam_id 123
+  Runner runner(sessions);
+  runner.SetSlotSessionLoader([](const std::string& slot) -> std::optional<StoredSession> {
+    if (slot != "profile-2") return std::nullopt;
+    return StoredSession{456, "owner", "refresh", "access", {}};
+  });
+  {
+    InstallService service(runner, root.string());
+    InstallOptions owned;
+    owned.owner_slot = "profile-2";
+    service.Install(SteamId(910), std::nullopt, {}, owned);
+    service.Install(SteamId(911));  // active account's game
+    InstallOptions bad;
+    bad.owner_slot = "bad slot!";
+    service.Install(SteamId(912), std::nullopt, {}, bad);
+    AwaitAt(__LINE__, service, [](const InstallSnapshot& s) {
+      return Installed(s, SteamId(910)) && Installed(s, SteamId(911)) && Installed(s, SteamId(912));
+    });
+  }
+  {
+    std::lock_guard<std::mutex> lock(runner.mutex);
+    CHECK(runner.install_sessions.size() == 3);
+    CHECK(runner.install_sessions[0] == 456);  // owner slot, not active 123
+    CHECK(runner.install_sessions[1] == 123);
+    CHECK(runner.install_sessions[2] == 123);  // invalid slot dropped by Registrable
+    CHECK(runner.install_options[0].owner_slot == "profile-2");
+    CHECK(runner.install_options[2].owner_slot.empty());
+  }
+  // Registry roundtrip: a paused owner job keeps own=<slot> across a restart and
+  // resumes with the slot session.
+  {
+    InstallService service(runner, root.string());
+    InstallOptions owned;
+    owned.owner_slot = "profile-2";
+    runner.block = true;
+    service.Install(SteamId(913), std::nullopt, {}, owned);
+    service.Pause(SteamId(913));
+    runner.block = false;
+  }
+  {
+    std::ifstream registry(root / ".playden-games");
+    const std::string text((std::istreambuf_iterator<char>(registry)), std::istreambuf_iterator<char>());
+    CHECK(text.find("913\tinternal\t0\tpaused\town=profile-2") != std::string::npos);
+  }
+  {
+    InstallService again(runner, root.string());
+    again.Resume(SteamId(913));
+    AwaitAt(__LINE__, again, [](const InstallSnapshot& s) { return Installed(s, SteamId(913)); });
+    std::lock_guard<std::mutex> lock(runner.mutex);
+    CHECK(!runner.install_sessions.empty() && runner.install_sessions.back() == 456);
+  }
+  // No slot session: the job waits for the owner; it never downloads as the active account.
+  {
+    Runner no_loader(sessions);
+    InstallService service(no_loader, (root / "other").string());
+    InstallOptions owned;
+    owned.owner_slot = "profile-9";
+    service.Install(SteamId(914), std::nullopt, {}, owned);
+    AwaitAt(__LINE__, service, [](const InstallSnapshot& s) {
+      const auto* job = JobOf(s, SteamId(914));
+      return job && job->failure == SessionInstallRunner::kWaitingForOwner;
+    });
+    CHECK(no_loader.installs == 0);
+    service.Cancel(SteamId(914));
+  }
+  std::filesystem::remove_all(root);
+}
+
 int main() {
   DamagedRegistryRecoversFromTitles(std::filesystem::temp_directory_path() /
                                     ("playden-registry-recover-" + std::to_string(::getpid())));
@@ -2305,6 +2382,8 @@ int main() {
   GogUpdateUsesTheRecordLanguage(std::filesystem::temp_directory_path() / ("playden-gog-update-service-" + std::to_string(::getpid())));
   GogUpdateAtReplacingRestoresLocked(std::filesystem::temp_directory_path() / ("playden-gog-locked-service-" + std::to_string(::getpid())));
   CompletedDownloadsList(std::filesystem::temp_directory_path() / ("playden-completed-service-" + std::to_string(::getpid())));
+  OwnerRoutedDownloadUsesSlotSession(std::filesystem::temp_directory_path() /
+                                    ("playden-owner-service-" + std::to_string(::getpid())));
   const auto requests = ParseInstallRequests("uninstall 439490\n439490\ncancel 108600\n108600\n");
   CHECK(requests.size() == 4);
   CHECK(requests[0].action == InstallRequest::Action::kUninstall && requests[0].app == 439490);

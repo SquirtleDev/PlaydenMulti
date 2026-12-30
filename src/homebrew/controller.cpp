@@ -3271,13 +3271,17 @@ void Controller::TickInstalls() {
         // version's estimate is reserved, not the public one.
         const auto estimate = request.install_bytes ? request.install_bytes
                               : game == games.end() ? std::nullopt : game->install_bytes;
-        installs_->Install(request.game_id, estimate, request.volume_id, {request.language, request.branch, request.excluded_dlc});
+        steam::InstallOptions options{request.language, request.branch, request.excluded_dlc};
+        options.owner_slot = request.owner_slot;
+        installs_->Install(request.game_id, estimate, request.volume_id, options);
         break;
       }
       case InstallRequestKind::Update: {
         // The record's branch and language select. The measured update's changed files are reserved on the game's
         // drive (nothing while unmeasured); the update still checks the room they need before it downloads them.
-        if (const auto refused = installs_->Update(request.game_id, {}, request.install_bytes); !refused.empty())
+        steam::InstallOptions options;
+        options.owner_slot = request.owner_slot;
+        if (const auto refused = installs_->Update(request.game_id, options, request.install_bytes); !refused.empty())
           model_.NotifyUpdateRefused(request.game_id, refused);
         break;
       }
@@ -3285,6 +3289,7 @@ void Controller::TickInstalls() {
         // Manage DLC: the whole choice replaces the record's, with the record's branch and language. What the DLC turned on
         // install is reserved; the update checks the room its files need again before it downloads them.
         steam::InstallOptions options;
+        options.owner_slot = request.owner_slot;
         options.excluded_dlc = request.excluded_dlc;
         options.dlc_choice = true;
         if (const auto refused = installs_->Update(request.game_id, options, request.install_bytes); !refused.empty())
@@ -3295,6 +3300,7 @@ void Controller::TickInstalls() {
         // An Epic (#1484) or EA game's language: the new language's files come and the old one's go, with the build the
         // store has now. The update checks the room the new files need before it downloads them.
         steam::InstallOptions options;
+        options.owner_slot = request.owner_slot;
         options.language = request.language;
         options.language_choice = true;
         if (const auto refused = installs_->Update(request.game_id, options, request.install_bytes); !refused.empty())
@@ -3305,6 +3311,7 @@ void Controller::TickInstalls() {
         // The game's Steam CEG programs as the depot has them, with the record's branch and language; nothing reserved
         // (a program or two). Other changed files come too, as with any update.
         steam::InstallOptions options;
+        options.owner_slot = request.owner_slot;
         options.restore_drm_programs = true;
         if (const auto refused = installs_->Update(request.game_id, options); !refused.empty())
           model_.NotifyUpdateRefused(request.game_id, refused, "Can't download the program again");

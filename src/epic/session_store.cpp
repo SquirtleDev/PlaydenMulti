@@ -74,7 +74,30 @@ bool ParseUint64(std::string_view text, std::uint64_t* out) {
 
 enum class FolderState { kOpen, kMissing, kUnsafe };
 
-FolderState OpenFolder(const std::string& user_root, bool create, std::optional<ManagedDirectory>* out) {
+FolderState OpenFolder(const std::string& user_root, const std::string& session_dir, bool create,
+                       std::optional<ManagedDirectory>* out) {
+  // PlaydenMulti: a slot folder (profiles/<store>/<slot>) holds the session directly.
+  if (!session_dir.empty()) {
+    const fs::path dir(session_dir);
+    if (session_dir.find('\0') != std::string::npos || !dir.is_absolute() || dir.lexically_normal() != dir ||
+        !dir.has_filename() || !dir.has_parent_path())
+      return FolderState::kUnsafe;
+    errno = 0;
+    auto parent = ManagedDirectory::Open(dir.parent_path(), DirectoryPolicy::kApprovedTree);
+    if (!parent) return errno == ENOENT ? FolderState::kMissing : FolderState::kUnsafe;
+    const std::string child = dir.filename().string();
+    struct stat seen{};
+    const bool existed = parent->InspectChild(child, &seen);
+    if (!existed) {
+      if (errno != ENOENT) return FolderState::kUnsafe;
+      if (!create) return FolderState::kMissing;
+    }
+    auto folder = parent->OpenChild(child, DirectoryPolicy::kOpenTree, create, 0777);
+    if (!folder) return FolderState::kUnsafe;
+    if (!existed && (!folder->Sync() || !parent->Sync())) return FolderState::kUnsafe;
+    *out = std::move(folder);
+    return FolderState::kOpen;
+  }
   const fs::path root(user_root);
   if (user_root.empty() || user_root.find('\0') != std::string::npos || !root.is_absolute() ||
       root.lexically_normal() != root || !root.has_filename()) {
@@ -132,9 +155,9 @@ LoadResult Loaded(LoadStatus status, const char* reason = "") {
   return r;
 }
 
-bool RemoveSessionFile(const std::string& user_root) {
+bool RemoveSessionFile(const std::string& user_root, const std::string& session_dir = {}) {
   std::optional<ManagedDirectory> folder;
-  switch (OpenFolder(user_root, false, &folder)) {
+  switch (OpenFolder(user_root, session_dir, false, &folder)) {
     case FolderState::kMissing: return true;
     case FolderState::kUnsafe: return false;
     case FolderState::kOpen: break;
@@ -149,9 +172,9 @@ bool StartsWith(std::string_view text, std::string_view prefix) {
   return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
 }
 
-bool RemoveLeftoverFiles(const std::string& user_root) {
+bool RemoveLeftoverFiles(const std::string& user_root, const std::string& session_dir = {}) {
   std::optional<ManagedDirectory> folder;
-  switch (OpenFolder(user_root, false, &folder)) {
+  switch (OpenFolder(user_root, session_dir, false, &folder)) {
     case FolderState::kMissing: return true;
     case FolderState::kUnsafe: return false;
     case FolderState::kOpen: break;
@@ -324,7 +347,7 @@ bool DecodeSession(const Bytes& bytes, StoredSession* session) {
 }
 
 SessionStore::SessionStore(Options options)
-    : user_root_(std::move(options.user_root)), persist_(options.persist), write_(std::move(options.write)) {
+    : user_root_(std::move(options.user_root)), session_dir_(std::move(options.session_dir)), persist_(options.persist), write_(std::move(options.write)) {
   if (!write_) {
     write_ = [](const Storage& storage, const std::string& name, const Bytes& bytes) {
       return storage.WriteDurable(name, bytes);
@@ -345,12 +368,12 @@ bool SessionStore::RemoveLeftovers() {
   return RemoveLeftoversLocked();
 }
 
-bool SessionStore::RemoveLeftoversLocked() { return RemoveLeftoverFiles(user_root_); }
-bool SessionStore::RemoveFileLocked() { return RemoveSessionFile(user_root_); }
+bool SessionStore::RemoveLeftoversLocked() { return RemoveLeftoverFiles(user_root_, session_dir_); }
+bool SessionStore::RemoveFileLocked() { return RemoveSessionFile(user_root_, session_dir_); }
 
 LoadResult SessionStore::ReadLocked() {
   std::optional<ManagedDirectory> folder;
-  switch (OpenFolder(user_root_, false, &folder)) {
+  switch (OpenFolder(user_root_, session_dir_, false, &folder)) {
     case FolderState::kMissing: return Loaded(LoadStatus::kNone);
     case FolderState::kUnsafe: return Loaded(LoadStatus::kUnavailable, "folder_unavailable");
     case FolderState::kOpen: break;
@@ -461,7 +484,7 @@ LoadResult SessionStore::ReloadBeforeRefresh() {
 
 SaveResult SessionStore::WriteLocked(const StoredSession& session) {
   std::optional<ManagedDirectory> folder;
-  if (OpenFolder(user_root_, true, &folder) != FolderState::kOpen) return Failed("folder_unavailable");
+  if (OpenFolder(user_root_, session_dir_, true, &folder) != FolderState::kOpen) return Failed("folder_unavailable");
   StoredSession persisted = session;
   persisted.kept = true;
   Bytes bytes = EncodeSession(persisted);

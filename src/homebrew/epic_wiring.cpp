@@ -45,6 +45,39 @@ EpicServices::EpicServices(EpicWiringConfig config) : config_(std::move(config))
       [install_logs](const std::string& line) { app::AppendLogLine(install_logs, "install.log", line); },
       config_.free_bytes);
 
+  // PlaydenMulti owner routing: a non-active slot's session, restored for one job.
+  // persist stays on for the slot file (it IS that account's saved login; a rotated
+  // refresh token must save back there, never to the active account's file).
+  install_runner_->SetSlotSessionFactory(
+      [config = config_, transport, epic_log](const std::string& slot_id, const std::atomic<bool>& cancel)
+          -> std::unique_ptr<stores::EpicInstallRunner::SlotSession> {
+        if (slot_id.empty() || slot_id.size() > 64 ||
+            slot_id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
+          return nullptr;
+        struct Holder final : stores::EpicInstallRunner::SlotSession {
+          std::unique_ptr<epic::SessionStore> store;
+          std::unique_ptr<epic::Session> owned;
+          epic::Session& session() override { return *owned; }
+        };
+        auto holder = std::make_unique<Holder>();
+        epic::SessionStore::Options store_opts;
+        store_opts.user_root = config.user_root;
+        store_opts.session_dir = config.user_root + "/profiles/epic/" + slot_id;
+        store_opts.persist = true;
+        holder->store = std::make_unique<epic::SessionStore>(std::move(store_opts));
+        epic::Session::Options session_opts;
+        session_opts.user_root = config.user_root;
+        session_opts.fetch_remote_config = false;
+        session_opts.now_seconds = config.now_seconds;
+        session_opts.unix_seconds = config.unix_seconds;
+        session_opts.log = epic_log;
+        holder->owned = std::make_unique<epic::Session>(*holder->store, transport(), std::move(session_opts));
+        const auto restored = holder->owned->Restore(cancel);
+        using Kind = epic::RestoreOutcome::Kind;
+        if (restored.kind != Kind::kSignedIn && restored.kind != Kind::kOffline) return nullptr;
+        return holder;
+      });
+
   stores::EpicAccount::Options account_opts;
   account_opts.log = epic_log;
   account_opts.now_seconds = config_.now_seconds;

@@ -496,6 +496,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<playden::LocalSessionRepository> details_sessions;
     std::unique_ptr<playden::steam::AppDetailsService> app_details;
     std::unique_ptr<playden::steam::CmClient> install_cm;
+    std::unique_ptr<playden::steam::CmClient> owner_cm;
     std::unique_ptr<playden::steam::CdnClient> install_cdn;
     std::unique_ptr<playden::steam::SteamInstallRunner> install_runner;
     std::unique_ptr<playden::LocalSessionRepository> install_sessions;
@@ -714,7 +715,20 @@ int main(int argc, char** argv) {
         install_cm->SetSharedSession(steam_cm);
         install_cdn = std::make_unique<playden::steam::CdnClient>(PLAYDEN_HOMEBREW_CA_BUNDLE);
         install_sessions = std::make_unique<playden::LocalSessionRepository>(options->data_directory.string(), playden::LocalSessionRepository::DiagnosticReport{}, session_vault.get());
+        owner_cm = std::make_unique<playden::steam::CmClient>(PLAYDEN_HOMEBREW_CA_BUNDLE, *library_storage);
+        owner_cm->SetOwner("install-owner");
         install_runner = std::make_unique<playden::steam::SteamInstallRunner>(*install_sessions, *install_cm, *install_cdn);
+        install_runner->SetOwnerCmClient(owner_cm.get());
+        install_runner->SetSlotSessionLoader(
+            [root = options->data_directory.string()](const std::string& slot_id) -> std::optional<playden::StoredSession> {
+                if (slot_id.empty() || slot_id.size() > 64 ||
+                    slot_id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
+                    return std::nullopt;
+                playden::LocalSessionRepository repo(root + "/profiles/steam/" + slot_id);
+                auto loaded = repo.Load();
+                if (loaded.ok() && loaded.value()) return *loaded.value();
+                return std::nullopt;
+            });
         install_runner->SetTuning([data_directory = options->data_directory, &download_tuning_state] {
             const auto file = data_directory / "dev" / "download-tuning.txt";
             std::error_code error;

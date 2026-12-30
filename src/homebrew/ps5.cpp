@@ -538,7 +538,22 @@ int main() {
         install_cm.SetSharedSession(steam_cm);
         playden::steam::CdnClient install_cdn(paths.trust_store);
         playden::LocalSessionRepository install_sessions(user_root, {}, &session_vault);
+        playden::steam::CmClient owner_cm(paths.trust_store, library_storage);
+        owner_cm.SetOwner("install-owner");
         playden::steam::SteamInstallRunner install_runner(install_sessions, install_cm, install_cdn);
+        install_runner.SetOwnerCmClient(&owner_cm);
+        // PlaydenMulti owner routing: non-active slot session (read-only) + a CM client
+        // with no shared session, so owner downloads never disturb the active account.
+        install_runner.SetSlotSessionLoader([user_root](const std::string& slot_id) -> std::optional<playden::StoredSession> {
+            if (slot_id.empty() || slot_id.size() > 64 ||
+                slot_id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
+                return std::nullopt;
+            playden::LocalSessionRepository repo(user_root + "/profiles/steam/" + slot_id);
+            auto loaded = repo.Load();
+            if (loaded.ok() && loaded.value()) return *loaded.value();
+            return std::nullopt;
+        });
+
         install_runner.SetTuning([root = paths.title_root] {
             // A developer's tuning file wins over the setting.
             const auto file = root + "/dev/download-tuning.txt";

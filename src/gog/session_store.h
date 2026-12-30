@@ -58,6 +58,9 @@ class SessionStore {
 
   struct Options {
     std::string user_root;  // absolute, normalized, no link: /data/playden/user on the console
+    // PlaydenMulti: absolute folder holding the session file directly, instead of
+    // <user_root>/gog/ (a non-active saved account slot: profiles/gog/<slot>).
+    std::string session_dir;
     bool persist = true;    // "Stay signed in"
     Writer write;           // test hook; empty means Storage::WriteDurable
   };
@@ -97,6 +100,7 @@ class SessionStore {
 
   mutable std::mutex mutex_;
   std::string user_root_;
+  std::string session_dir_;
   bool persist_;
   Writer write_;
   bool has_memory_ = false;

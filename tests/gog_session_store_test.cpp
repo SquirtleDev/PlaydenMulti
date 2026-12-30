@@ -652,6 +652,34 @@ void ForgetIfNotPersisted() {
 
 }  // namespace
 
+
+// PlaydenMulti owner routing: a slot store reads/writes profiles/gog/<slot>/session
+// directly and never touches the active account's gog/session.
+void SlotSessionDir() {
+  const auto root = FreshRoot();
+  SessionStore active(Options(root));
+  CHECK(active.Save(Session("ActiveRefreshToken-0123456789abcdef_ABCDEF.~+/=!")).ok);
+  const auto active_bytes = ReadAll(root / "gog/session");
+
+  // The slot folder exists on the console (ProfileStore made it when the account was saved).
+  fs::create_directories(root / "profiles/gog/profile-2");
+  auto slot_opts = Options(root);
+  slot_opts.session_dir = (root / "profiles/gog/profile-2").string();
+  SessionStore slot(slot_opts);
+  CHECK(slot.Load().status == LoadStatus::kNone);
+  CHECK(slot.Save(Session("SlotRefreshToken-0123456789abcdef_ABCDEF.~+/=!")).ok);
+  CHECK(Exists(root / "profiles/gog/profile-2/session"));
+  CHECK(ModeOf(root / "profiles/gog/profile-2/session") == 0600);
+  CHECK(ReadAll(root / "gog/session") == active_bytes);
+
+  SessionStore restarted(slot_opts);
+  const auto loaded = restarted.Load();
+  CHECK(loaded.status == LoadStatus::kOk);
+  CHECK(loaded.session.refresh_token == "SlotRefreshToken-0123456789abcdef_ABCDEF.~+/=!");
+  CHECK(restarted.Save(Session("SlotRotatedToken-0123456789abcdef_ABCDEF.~+/=!")).ok);
+  CHECK(ReadAll(root / "gog/session") == active_bytes);
+}
+
 int main(int argc, char** argv) {
   // A folder under the build tree, given by ctest, so no component is a link (macOS /tmp is one).
   CHECK(argc == 2);
@@ -668,6 +696,7 @@ int main(int argc, char** argv) {
   FaultInjection();
   LinkedLeftoverIsKept();
   ForgetIfNotPersisted();
+  SlotSessionDir();
   fs::remove_all(g_base);
   std::printf("gog session store ok\n");
   return 0;

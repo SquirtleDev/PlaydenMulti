@@ -275,6 +275,13 @@ installs::InstallRunner::Result GogInstallRunner::Install(
     endpoint_.clear();
   }
   const auto trace = std::make_shared<NetworkTrace>();
+  SlotGuard slot(*this, options, cancel);
+  if (!slot.ok) {
+    result.retry_later = true;
+    result.waiting = cancel.load() ? "" : kWaitingForOwner;
+    result.canceled = cancel.load();
+    return result;
+  }
   if (!RunOnStack(gog::kPlannerStackBytes,
                   [&] { result = Run(id, *product, root, options, cancel, progress, trace); })) {
     Log("gog install game=" + ToKey(id) + " step=plan result=no_thread");
@@ -287,7 +294,7 @@ installs::InstallRunner::Result GogInstallRunner::Install(
 
 bool GogInstallRunner::SessionReady(const std::atomic<bool>& cancel, const std::string& game, Result* result,
                                     NetworkTrace& trace) {
-  auto token = session_.Token(cancel);
+  auto token = JobSession().Token(cancel);
   const auto status = token.status;
   const bool lookup_failed = token.lookup_failed;
   token.Wipe();
@@ -325,9 +332,9 @@ gog::GogInstaller GogInstallRunner::MakeInstaller(std::shared_ptr<NetworkTrace> 
     options.any_error_status = true;
     return TracedTransport(make ? make() : gog::Transport{}, trace, std::move(options));
   };
-  hooks.token = [this](const std::atomic<bool>& flag) { return session_.Token(flag); };
+  hooks.token = [this](const std::atomic<bool>& flag) { return JobSession().Token(flag); };
   hooks.invalidate = [this](std::uint64_t generation, std::string_view token) {
-    session_.InvalidateAccessToken(generation, token);
+    JobSession().InvalidateAccessToken(generation, token);
   };
   hooks.free_bytes = [this](const std::string& path) { return Free(path); };
   hooks.pause = tuning_.pause;
@@ -507,6 +514,16 @@ installs::InstallRunner::Result GogInstallRunner::Update(
     endpoint_.clear();
   }
   const auto trace = std::make_shared<NetworkTrace>();
+  SlotGuard slot(*this, options, cancel);
+  if (!slot.ok) {
+    const auto state = installs::ReadUpdateState(root);
+    if (!state || state->phase == installs::UpdatePhase::kStaging) {
+      result.retry_later = true;
+      result.waiting = cancel.load() ? "" : kWaitingForOwner;
+      result.canceled = cancel.load();
+      return result;
+    }
+  }
   if (!RunOnStack(gog::kPlannerStackBytes,
                   [&] { result = RunUpdate(id, *product, root, options, cancel, progress, step, may_apply, trace); })) {
     Log("gog update game=" + ToKey(id) + " step=plan result=no_thread");

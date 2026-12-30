@@ -269,6 +269,36 @@ void TestPersistOffAndFailedWrites() {
 
 }  // namespace
 
+
+// PlaydenMulti owner routing: a slot store reads/writes profiles/epic/<slot>/session
+// directly and never touches the active account's epic/session.
+void TestSlotSessionDir() {
+  const auto root = FreshRoot();
+  SessionStore active(Options(root));
+  CHECK(active.Save(SampleSession("eg1~ActiveToken_0123456789abcdef.ABCDEF-xyz")).ok);
+  const auto active_bytes = ReadAll(root / "epic/session");
+
+  // The slot folder exists on the console (ProfileStore made it when the account was saved).
+  fs::create_directories(root / "profiles/epic/profile-2");
+  auto slot_opts = Options(root);
+  slot_opts.session_dir = (root / "profiles/epic/profile-2").string();
+  SessionStore slot(slot_opts);
+  CHECK(slot.Load().status == LoadStatus::kNone);
+  CHECK(slot.Save(SampleSession("eg1~SlotToken_0123456789abcdef.ABCDEF-xyz", 3)).ok);
+  CHECK(Exists(root / "profiles/epic/profile-2/session"));
+  CHECK(ModeOf(root / "profiles/epic/profile-2/session") == 0600);
+  CHECK(ReadAll(root / "epic/session") == active_bytes);
+
+  SessionStore restarted(slot_opts);
+  const auto loaded = restarted.Load();
+  CHECK(loaded.status == LoadStatus::kOk);
+  CHECK(loaded.session.refresh_token == "eg1~SlotToken_0123456789abcdef.ABCDEF-xyz");
+  CHECK(loaded.session.generation == 3);
+  // Rotation saves back to the slot alone.
+  CHECK(restarted.Save(SampleSession("eg1~SlotRotated_0123456789abcdef.ABCDEF-xyz", 4)).ok);
+  CHECK(ReadAll(root / "epic/session") == active_bytes);
+}
+
 int main(int argc, char** argv) {
   CHECK(argc == 2);
   g_base = fs::path(argv[1]);
@@ -279,6 +309,7 @@ int main(int argc, char** argv) {
   TestRoundTripAndModes();
   TestCorruptionAndUnsafePaths();
   TestPersistOffAndFailedWrites();
+  TestSlotSessionDir();
 
   fs::remove_all(g_base, ec);
   std::puts("epic_session_store: ok");

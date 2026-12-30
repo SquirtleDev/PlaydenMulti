@@ -265,6 +265,13 @@ installs::InstallRunner::Result EpicInstallRunner::Install(
     std::lock_guard<std::mutex> lock(endpoint_mutex_);
     endpoint_.clear();
   }
+  SlotGuard slot(*this, options, cancel);
+  if (!slot.ok) {
+    result.retry_later = true;
+    result.waiting = cancel.load() ? "" : kWaitingForOwner;
+    result.canceled = cancel.load();
+    return result;
+  }
   if (!RunOnStack(epic::kPlannerStackBytes, [&] { result = Run(id, root, options, cancel, progress); })) {
     Log("epic install game=" + ToKey(id) + " step=plan result=no_thread");
     result = Result{};
@@ -276,11 +283,11 @@ installs::InstallRunner::Result EpicInstallRunner::Install(
 bool EpicInstallRunner::SessionReady(const std::atomic<bool>& cancel, const std::string& game, Result* result) {
   // A download queued before Playden started runs while the saved session is still being restored: wait for that
   // (bounded) so it isn't taken for a sign-out. After the wait, Token decides as before.
-  if (!session_.WaitSettled(cancel, settle_timeout_) && cancel.load()) {
+  if (!JobSession().WaitSettled(cancel, settle_timeout_) && cancel.load()) {
     result->canceled = true;
     return false;
   }
-  auto token = session_.Token(cancel);
+  auto token = JobSession().Token(cancel);
   const auto status = token.status;
   token.Wipe();
   using Status = epic::AccessToken::Status;
@@ -304,11 +311,11 @@ epic::EpicInstaller EpicInstallRunner::MakeInstaller(std::shared_ptr<NetworkTrac
     options.is_chunk = [](const steam::HttpRequest& request) { return request.url.find(".chunk") != std::string::npos; };
     return TracedTransport(make ? make() : epic::Transport{}, trace, std::move(options));
   };
-  hooks.config = [this] { return session_.config(); };
-  hooks.token = [this](const std::atomic<bool>& flag) { return session_.Token(flag); };
-  hooks.account_id = [this] { return session_.identity().account_id; };
+  hooks.config = [this] { return JobSession().config(); };
+  hooks.token = [this](const std::atomic<bool>& flag) { return JobSession().Token(flag); };
+  hooks.account_id = [this] { return JobSession().identity().account_id; };
   hooks.invalidate = [this](std::uint64_t generation, std::string_view tok) {
-    session_.InvalidateAccessToken(generation, tok);
+    JobSession().InvalidateAccessToken(generation, tok);
   };
   hooks.free_bytes = [this](const std::string& path) { return Free(path); };
   hooks.pause = tuning_.pause;
@@ -458,6 +465,18 @@ installs::InstallRunner::Result EpicInstallRunner::Update(
   {
     std::lock_guard<std::mutex> lock(endpoint_mutex_);
     endpoint_.clear();
+  }
+  SlotGuard slot(*this, options, cancel);
+  if (!slot.ok) {
+    // An update already putting files in place finishes without a session (RunUpdate
+    // applies it before asking for one): only a staging update waits for the owner.
+    const auto state = installs::ReadUpdateState(root);
+    if (!state || state->phase == installs::UpdatePhase::kStaging) {
+      result.retry_later = true;
+      result.waiting = cancel.load() ? "" : kWaitingForOwner;
+      result.canceled = cancel.load();
+      return result;
+    }
   }
   if (!RunOnStack(epic::kPlannerStackBytes, [&] { result = RunUpdate(id, root, options, cancel, progress, step, may_apply); })) {
     Log("epic update game=" + ToKey(id) + " step=plan result=no_thread");

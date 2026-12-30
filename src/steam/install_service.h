@@ -37,6 +37,12 @@ class SessionInstallRunner : public InstallRunner {
   static constexpr const char* kWaitingForSteam = "Waiting to reach Steam. It tries again by itself.";
 
   explicit SessionInstallRunner(SessionRepository& sessions) : sessions_(sessions) {}
+  // PlaydenMulti: loads a non-active saved account slot's session for an owner-routed
+  // job (InstallOptions::owner_slot), read-only. Unset or empty result: the job waits;
+  // it never falls back to the active account, which doesn't own the game.
+  using SlotSessionLoader = std::function<std::optional<StoredSession>(const std::string& slot_id)>;
+  void SetSlotSessionLoader(SlotSessionLoader loader) { slot_loader_ = std::move(loader); }
+  static constexpr const char* kWaitingForOwner = "Waiting for the owning account's saved sign-in.";
   Result Install(const GameId& id, const std::string& root, const InstallOptions& options,
                  const std::atomic<bool>& cancel,
                  const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
@@ -96,20 +102,32 @@ class SessionInstallRunner : public InstallRunner {
       result.failure = "This game can't be downloaded.";
       return result;
     }
-    const auto session = sessions_.Load();
-    if (!session.ok() || !session.value()) {
-      SignedOut();
-      result.retry_later = true;
-      result.waiting = kWaitingForSignIn;
-      return result;
+    std::optional<StoredSession> owned;
+    if (!options.owner_slot.empty()) {
+      if (slot_loader_) owned = slot_loader_(options.owner_slot);
+      if (!owned) {
+        result.retry_later = true;
+        result.waiting = kWaitingForOwner;
+        return result;
+      }
+    } else {
+      const auto session = sessions_.Load();
+      if (!session.ok() || !session.value()) {
+        SignedOut();
+        result.retry_later = true;
+        result.waiting = kWaitingForSignIn;
+        return result;
+      }
+      owned = *session.value();
     }
-    result = update ? UpdateApp(*session.value(), *app, root, options, cancel, progress, step, may_apply)
-                    : InstallApp(*session.value(), *app, root, options, cancel, progress, step);
+    result = update ? UpdateApp(*owned, *app, root, options, cancel, progress, step, may_apply)
+                    : InstallApp(*owned, *app, root, options, cancel, progress, step);
     if (result.retry_later && result.waiting.empty()) result.waiting = kWaitingForSteam;
     return result;
   }
 
   SessionRepository& sessions_;
+  SlotSessionLoader slot_loader_;
 };
 
 }  // namespace playden::steam

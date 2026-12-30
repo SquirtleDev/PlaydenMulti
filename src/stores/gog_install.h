@@ -131,6 +131,18 @@ class GogInstallRunner final : public installs::InstallRunner {
 
   // Before the first install.
   void SetTuning(Tuning tuning) { tuning_ = std::move(tuning); }
+  // PlaydenMulti: an owner-routed job's session (InstallOptions::owner_slot): a saved
+  // non-active account slot, restored by the factory for this job only. The active
+  // account never switches; token rotation saves back to that slot alone. Null from
+  // the factory: the job waits for the owning account, never the active one.
+  struct SlotSession {
+    virtual ~SlotSession() = default;
+    virtual gog::Session& session() = 0;
+  };
+  using SlotSessionFactory =
+      std::function<std::unique_ptr<SlotSession>(const std::string& slot_id, const std::atomic<bool>& cancel)>;
+  void SetSlotSessionFactory(SlotSessionFactory factory) { slot_factory_ = std::move(factory); }
+  static constexpr const char* kWaitingForOwner = "Waiting for the owning account's saved sign-in.";
 
   // `options.language` (a Steam code) chooses the content language, else Settings', else English. A resumed download
   // keeps the language its saved plan has.
@@ -186,6 +198,22 @@ class GogInstallRunner final : public installs::InstallRunner {
   void Log(const std::string& line) const;
 
   gog::Session& session_;
+  gog::Session* job_session_ = nullptr;  // owner-routed job's slot session, while it runs
+  gog::Session& JobSession() { return job_session_ ? *job_session_ : session_; }
+  SlotSessionFactory slot_factory_;
+  // RAII: binds job_session_ to the owner slot for one Install/Update call.
+  struct SlotGuard {
+    GogInstallRunner& runner;
+    std::unique_ptr<SlotSession> holder;
+    bool ok = true;
+    SlotGuard(GogInstallRunner& r, const installs::InstallOptions& options, const std::atomic<bool>& cancel) : runner(r) {
+      if (options.owner_slot.empty()) return;
+      if (runner.slot_factory_) holder = runner.slot_factory_(options.owner_slot, cancel);
+      if (!holder) { ok = false; return; }
+      runner.job_session_ = &holder->session();
+    }
+    ~SlotGuard() { runner.job_session_ = nullptr; }
+  };
   std::function<gog::Transport()> make_transport_;
   std::function<std::string()> content_language_;
   std::function<void(const std::string&)> log_;

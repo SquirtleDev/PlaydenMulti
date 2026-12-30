@@ -60,6 +60,38 @@ GogServices::GogServices(GogWiringConfig config) : config_(std::move(config)) {
       *session_, transport, config_.content_language,
       [install_logs](const std::string& line) { app::AppendLogLine(install_logs, "install.log", line); },
       config_.free_bytes);
+  // PlaydenMulti owner routing: a non-active slot's session, restored for one job
+  // (persist on for the slot file, so token rotation saves back to that account).
+  install_runner_->SetSlotSessionFactory(
+      [config = config_, transport, gog_log](const std::string& slot_id, const std::atomic<bool>& cancel)
+          -> std::unique_ptr<stores::GogInstallRunner::SlotSession> {
+        if (slot_id.empty() || slot_id.size() > 64 ||
+            slot_id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
+          return nullptr;
+        struct Holder final : stores::GogInstallRunner::SlotSession {
+          std::unique_ptr<gog::SessionStore> store;
+          std::unique_ptr<gog::Session> owned;
+          gog::Session& session() override { return *owned; }
+        };
+        auto holder = std::make_unique<Holder>();
+        gog::SessionStore::Options store_opts;
+        store_opts.user_root = config.user_root;
+        store_opts.session_dir = config.user_root + "/profiles/gog/" + slot_id;
+        store_opts.persist = true;
+        holder->store = std::make_unique<gog::SessionStore>(std::move(store_opts));
+        holder->owned = std::make_unique<gog::Session>(
+            *holder->store, transport(),
+            [] {
+              return static_cast<std::int64_t>(
+                  std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch())
+                      .count());
+            },
+            gog_log);
+        const auto restored = holder->owned->Restore(cancel);
+        using Kind = gog::RestoreOutcome::Kind;
+        if (restored.kind != Kind::kSignedIn && restored.kind != Kind::kOffline) return nullptr;
+        return holder;
+      });
   owned_account_ = std::make_unique<stores::GogAccount>(*session_, *store_, gog_log,
                                                         [cache = cache_.get()] { return cache->LastSavedAccount(); });
   account_ = owned_account_.get();

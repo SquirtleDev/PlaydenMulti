@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -148,8 +149,22 @@ class SteamInstallRunner final : public SessionInstallRunner {
   // Optional sanitized log: the Steam app ID, step, error category and a short detail; never
   // tokens or account identifiers. Called on the install worker.
   using LogFn = InstallLogFn;
+  // PlaydenMulti: a CM client with NO shared session, for owner-routed jobs. The shared
+  // session is the active account's; logging it on as the owner would drop the active
+  // account's friends/library connection. Owner jobs run on this client instead.
+  void SetOwnerCmClient(CmClient* cm) {
+    owner_cm_ = cm;
+    owner_installer_ = cm ? std::make_unique<DepotInstaller>(*cm, cdn_) : nullptr;
+    if (owner_installer_ && log_) ApplyLog(*owner_installer_, log_);
+  }
   void SetLog(LogFn log) {
     log_ = log;
+    ApplyLog(installer_, log);
+    if (owner_installer_) ApplyLog(*owner_installer_, log);
+  }
+
+ private:
+  void ApplyLog(DepotInstaller& installer_, LogFn log) {
     installer_.SetStats([this, log](const char* phase, const InstallStats& stats) {
       if (log) {
         if (std::string(phase) == "servers") {
@@ -195,6 +210,8 @@ class SteamInstallRunner final : public SessionInstallRunner {
   CmClient& cm_;
   CdnClient& cdn_;
   DepotInstaller installer_;
+  CmClient* owner_cm_ = nullptr;
+  std::unique_ptr<DepotInstaller> owner_installer_;
   FastestServerCache fastest_;
   std::string server_name_;  // the install worker's own: set and read during InstallApp's progress
   LogFn log_;

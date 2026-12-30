@@ -2650,6 +2650,15 @@ Simulation::ManageUpdates Simulation::manage_updates() const {
     return result;
 }
 
+
+// PlaydenMulti: the owner slot a download of `id` routes to: the non-active saved
+// account that owns it, or empty when the active account owns it / no owner is known.
+std::string Simulation::owner_slot_for(GameId id) const {
+    const auto* game = find_game(state_, id);
+    if (!game || game->owned_by_active) return {};
+    return game->owner_slot;
+}
+
 // The Updates tab's action: every checked game that can update now goes to the Queue in the list's order.
 // A drive that looks short only warns (its free space may change before the downloads get there): the player
 // may go ahead.
@@ -2668,6 +2677,7 @@ void Simulation::queue_manage_updates(bool anyway) {
     if (live())
         for (const auto id : plan.games) {
             InstallRequest request{InstallRequestKind::Update, id};
+            request.owner_slot = owner_slot_for(id);
             request.install_bytes = update_reserve_bytes(id);
             pending_install_requests_.push_back(std::move(request));
         }
@@ -11455,9 +11465,9 @@ void Simulation::rebuild_view() {
             update_rows();
         }
         if (live() && game) {
-            if (!game->owned_by_active && !game->owner_slot.empty()) {
+            if (!game->owned_by_active && !game->owner_slot.empty() && installed) {
                 auto& sw = row("details-switch-owner", RowKind::Action,
-                               "Switch to " + game->owner_name + (installed ? " & play" : " & install"), "switch-owner");
+                               "Switch to " + game->owner_name + " & play", "switch-owner");
                 sw.subtitle = "Owned by " + game->owner_name + " (" + game->source +
                               "), from that account's saved library. Switches account; restart Playden and this game opens by itself.";
                 sw.game_id = game->id;
@@ -11622,6 +11632,9 @@ void Simulation::rebuild_view() {
                     install.subtitle = "To " + volume->label + (assessment.free_bytes
                         ? " · " + format_bytes(*assessment.free_bytes) + " free" : std::string());
                 }
+                if (!game->owned_by_active && !game->owner_slot.empty())
+                    install.subtitle = "Owned by " + game->owner_name + " — downloads with that account, no switching." +
+                                       (install.subtitle.empty() ? std::string() : " " + install.subtitle);
             } else if (game->windows_installable.has_value()) {
                 row("details-unavailable", RowKind::Status,
                     game->install_unavailable.empty() ? "No Windows version to install" : game->install_unavailable, "")
@@ -14352,11 +14365,14 @@ void Simulation::activate() {
             if (live_install_allowed(assessment.readiness, free_space_supported_)) {
                 save_install_choice();
                 set_new_install_defaults(id);
-                if (id.valid() && StoreInstalls(id.store))
-                    pending_install_requests_.push_back({InstallRequestKind::Install, id, install_volume_id_, false, install_language_,
-                                                         install_version(id) ? install_version_ : std::string(),
-                                                         assessment.installed_bytes,
-                                                         install_excluded_dlc(id)});
+                if (id.valid() && StoreInstalls(id.store)) {
+                    InstallRequest request{InstallRequestKind::Install, id, install_volume_id_, false, install_language_,
+                                           install_version(id) ? install_version_ : std::string(),
+                                           assessment.installed_bytes,
+                                           install_excluded_dlc(id)};
+                    request.owner_slot = owner_slot_for(id);
+                    pending_install_requests_.push_back(std::move(request));
+                }
                 install_volume_id_.clear();
                 install_language_.clear();
                 install_dlc_choice_.clear();
@@ -14844,6 +14860,7 @@ void Simulation::activate() {
         if (!update_check(id).allowed) return;
         if (live()) {
             InstallRequest request{InstallRequestKind::Update, id};
+            request.owner_slot = owner_slot_for(id);
             request.install_bytes = update_reserve_bytes(id);
             pending_install_requests_.push_back(std::move(request));
         } else push_notice({"update-" + ToKey(id), "Update queued", "", false, kLiveNoticeSeconds, false, "Fixture: nothing downloads"});
@@ -15655,6 +15672,7 @@ void Simulation::activate() {
         }
         if (live()) {
             InstallRequest request{InstallRequestKind::ChangeLanguage, id};
+            request.owner_slot = owner_slot_for(id);
             request.language = code;
             pending_install_requests_.push_back(std::move(request));
         }
@@ -15673,6 +15691,7 @@ void Simulation::activate() {
         if (!plan.changed() || !manage_dlc_blocker(game).empty() || manage_dlc_short_of_room(game)) return;
         if (live()) {
             InstallRequest request{InstallRequestKind::ChangeDlc, game};
+            request.owner_slot = owner_slot_for(game);
             request.excluded_dlc = plan.excluded;
             if (plan.install_bytes) request.install_bytes = plan.install_bytes;
             pending_install_requests_.push_back(std::move(request));
@@ -20289,7 +20308,11 @@ void Simulation::request_drm_program_restore(GameId id) {
         push_notice({"drm-restore-" + ToKey(id), "Program queued", "", false, kLiveNoticeSeconds, false, "Simulated"});
         return;
     }
-    pending_install_requests_.push_back({InstallRequestKind::RestoreDrmPrograms, id});
+    {
+        InstallRequest request{InstallRequestKind::RestoreDrmPrograms, id};
+        request.owner_slot = owner_slot_for(id);
+        pending_install_requests_.push_back(std::move(request));
+    }
     push_notice({"drm-restore-" + ToKey(id), "Downloading the program again", "", false, kLiveNoticeSeconds, false,
                  title + " \xC2\xB7 in the Queue. Then play it once with Steam online."});
 }

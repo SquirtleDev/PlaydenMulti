@@ -466,6 +466,17 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
   Result result;
   current_app_.store(id);
   server_name_.clear();
+  // PlaydenMulti: an owner-routed job uses the non-shared owner CM (never the active
+  // account's shared session); without one it waits instead of downloading as the
+  // wrong account.
+  const bool owner_job = !options.owner_slot.empty();
+  if (owner_job && (!owner_cm_ || !owner_installer_)) {
+    result.retry_later = true;
+    result.waiting = kWaitingForOwner;
+    return result;
+  }
+  CmClient& cm_ = owner_job ? *owner_cm_ : this->cm_;
+  DepotInstaller& installer_ = owner_job ? *owner_installer_ : this->installer_;
   installer_.SetTuning(tuning_ ? tuning_() : DownloadTuning{});
   const auto account = session.steam_id;
   installer_.SetFastestCache([this, account] { return fastest_.Get(account); },
