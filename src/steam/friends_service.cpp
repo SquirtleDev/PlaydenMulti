@@ -35,8 +35,13 @@ std::optional<std::uint64_t> ParseFriendTarget(const std::string& raw) {
     return !v.empty() && std::all_of(v.begin(), v.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); });
   };
   const auto number = [](const std::string& v) -> std::optional<std::uint64_t> {
-    try { std::size_t used = 0; const auto n = std::stoull(v, &used); if (used == v.size()) return n; } catch (...) {}
-    return std::nullopt;
+    if (v.empty() || v.size() > 20) return std::nullopt;
+    std::uint64_t n = 0;
+    for (char c : v) {
+      if (c < '0' || c > '9') return std::nullopt;
+      n = n * 10 + static_cast<std::uint64_t>(c - '0');
+    }
+    return n;
   };
   // Profile link: .../profiles/<steamid64>
   if (const auto at = input.find("/profiles/"); at != std::string::npos) {
