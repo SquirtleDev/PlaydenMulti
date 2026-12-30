@@ -1032,7 +1032,7 @@ std::string action_label(const std::string& key) {
         {"sort-name", "Name"}, {"sort-recent-played", "Recently played"}, {"sort-recent-added", "Recently added"},
         {"sort-playtime", "Playtime"}, {"sort-install-size", "Install size"}, {"filter-installed", "Installed"},
         {"filter-genre-adventure", "Adventure"}, {"filter-controller-full", "Full controller support"},
-        {"filter-hide-demos", "Demos"}, {"filter-hide-family", "Family sharing"}, {"library-search", "Search games…"}, {"filters-reset", "Reset filters"}, {"refresh-library", "Refresh library"}, {"advance-clock", "Advance fixture clock"},
+        {"filter-hide-demos", "Demos"}, {"filter-hide-family", "Family sharing"}, {"library-search", "Search games…"}, {"filters-reset", "Reset filters"}, {"refresh-library", "Refresh library"}, {"resync-all-accounts", "Resync all accounts"}, {"resync-account", "Resync this account"}, {"advance-clock", "Advance fixture clock"},
         {"inject-download-failed", "Inject download failure"}, {"inject-verification-failed", "Inject verification failure"},
         {"inject-uninstall-failed", "Inject uninstall failure"},
         {"inject-storage-disconnect", "Disconnect storage"}, {"inject-controller-disconnect", "Disconnect controller"},
@@ -4708,6 +4708,19 @@ void Simulation::MergeCachedLibrary(Store store, std::vector<playden::GameSummar
             }
         }
     }
+    rebuild_view();
+}
+
+void Simulation::ReplaceMergedLibrary(Store store, std::vector<playden::GameSummary> games,
+                                      std::string owner_slot, std::string owner_name) {
+    if (!live()) return;
+    // Drop this owner everywhere first: games gone from its snapshot must not linger stale.
+    std::vector<std::pair<Store, std::string>> others;
+    for (const auto& profile : state_.profiles)
+        if (!profile.active && profile.has_session && !(profile.store == store && profile.id == owner_slot))
+            others.emplace_back(profile.store, profile.id);
+    PruneMergedLibrary(others);
+    if (!games.empty()) MergeCachedLibrary(store, std::move(games), std::move(owner_slot), std::move(owner_name));
     rebuild_view();
 }
 
@@ -16873,6 +16886,15 @@ void Simulation::activate() {
             state_.account().last_sync = state_.clock_ticks;
         }
     }
+    else if (action_name == "resync-all-accounts") {
+        close_modal();
+        if (live()) queue_service_action(ServiceAction::ResyncAllAccounts);
+    }
+    else if (action_name == "resync-account") {
+        close_modal();
+        if (live()) if (const LiveProfile* profile = find_account_profile(state_, state_.library.scope))
+            queue_service_action(ServiceAction::ResyncAccount, profile->store, profile->id);
+    }
     else if (action_name == "account-recover") {
         state_.navigation.modals.clear();
         open_sign_in();
@@ -17285,7 +17307,9 @@ bool Simulation::action(const std::string& logical_action, bool repeat) {
             actions.insert(actions.end(), filters.begin(), filters.end());
             actions.push_back("compat-picker");
             if (!library_filter_stores(state_).empty()) actions.push_back("store-picker");
-            actions.insert(actions.end(), {"divider", "library-search", "filters-reset", "refresh-library", "cancel"});
+            actions.insert(actions.end(), {"divider", "library-search", "filters-reset", "refresh-library", "resync-all-accounts"});
+            if (live() && find_account_profile(state_, state_.library.scope)) actions.push_back("resync-account");
+            actions.push_back("cancel");
         open_modal({"filters", "Sort and filters", state_.navigation.focus_key, std::move(actions), 0, false});
         }
     }
