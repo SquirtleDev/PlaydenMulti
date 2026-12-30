@@ -153,7 +153,7 @@ inline constexpr const char* kFastestDownloadServer = "fastest";
 std::string FormatDownloadRate(std::optional<std::uint64_t> bytes_per_second, std::optional<int> eta_seconds,
                                const std::string& server_name = {});
 // The jobs the install service's Queue holds at once (installs::InstallService::kMaxJobs).
-inline constexpr std::size_t kQueueJobLimit = 64;
+inline constexpr std::size_t kQueueJobLimit = 512;  // PlaydenMulti: was 64, matches InstallService::kMaxJobs
 struct LiveInstallJob {
     GameId game_id;
     JobState state = JobState::Queued;
@@ -705,6 +705,7 @@ struct Friend {
     std::string avatar_hash;          // 40 lowercase hex digits, or empty for none
     std::string owner_name;           // PlaydenMulti: saved account this friend belongs to (badge)
     bool cached = false;              // from a non-active account's cache: status/game are not live
+    std::uint32_t relationship = 3;   // 3 friend, 2 incoming request (accept), 4 outgoing (waiting)
     bool operator==(const Friend&) const = default;
 };
 enum class SavesJobKind { None, QuickCheck, SyncAll };
@@ -964,6 +965,10 @@ struct Game {
     bool owned_by_active = true;
     std::string owner_name;
     std::string owner_slot;
+    // Every non-active saved account (slot ids of this game's store) that owns this game, owner_slot first.
+    // Per-account browsing filters on this, so a game two accounts own shows under both; the active account's
+    // own copy carries it too, so it also shows under the other owners.
+    std::vector<std::string> owner_slots;
 };
 
 // What a game that isn't installed takes with the install sheet's defaults: Steam's figures count the owned DLC, so
@@ -1254,6 +1259,8 @@ struct State {
     std::vector<Friend> friends;
     bool friends_connected = false;
     bool friends_need_sign_in = false;
+    std::string friend_add_sender_id;  // PlaydenMulti: profile id chosen to send requests from (empty: active)
+    std::string friend_add_status;     // last Add Friend result, shown in the Add friend section
     UpdateCheckState update_check;                      // live: installed games' updates, the signed-in account's
     CommunityCatalog community;                         // community recipes the chooser offers
     // Sharing and votes: the shared recipes' pull requests by submission id, and what the sharing worker
@@ -1483,7 +1490,7 @@ public:
     void text(const std::string& utf8);
     // The PS5 system keyboard's accepted text replaces the open editor's value and commits it, as Done does.
     void SubmitEditorText(std::string utf8);
-    void SetProfiles(std::vector<LiveProfile> profiles) { state_.profiles = std::move(profiles); }
+    void SetProfiles(std::vector<LiveProfile> profiles);  // a gone account scope falls back to All
     // Merged library: a non-active account's cached games join the grid (owner-labeled).
     void MergeCachedLibrary(Store store, std::vector<playden::GameSummary> games,
                             std::string owner_slot, std::string owner_name);
@@ -1544,6 +1551,10 @@ public:
     void UpdateSavesJob(LiveSavesJob job);
     // Live mode, online-steam only: the Steam friends and whether the session that brings them is logged on.
     void UpdateFriends(std::vector<Friend> friends, bool connected, bool need_sign_in);
+    // PlaydenMulti Add Friend: queued sends for the controller (sender profile id, typed input).
+    struct FriendAddRequest { std::string profile_id; std::string sender_name; std::string input; };
+    [[nodiscard]] std::vector<FriendAddRequest> TakeFriendAddRequests();
+    void SetFriendAddStatus(std::string status) { state_.friend_add_status = std::move(status); }
     void UpdateSaveSizes(std::map<GameId, std::uint64_t> sizes);
     // Live mode: what Playden saw of each game's play on this console (#446). It stays across library loads, and
     // each game takes the later of its store's last played date and this one.
@@ -2519,6 +2530,7 @@ private:
     std::vector<AlertPrompt> alert_prompts_;  // failures waiting for an OK, oldest first
     std::filesystem::path log_directory_;
     std::vector<CloudRequest> pending_cloud_requests_;
+    std::vector<FriendAddRequest> pending_friend_adds_;
     std::map<GameId, CloudStatus> settled_cloud_;  // each game's last settled Cloud state, for notices
     // The Runtimes tab's batch: the games still to send, in order, and the one at work. One at a time, so free space
     // is checked before each. Not kept across runs: what didn't finish stays listed on the tab.

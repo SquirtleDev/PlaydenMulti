@@ -869,7 +869,7 @@ void TuningFileDefaultsAndValidation(const std::filesystem::path& root) {
   std::filesystem::create_directories(root);
   const auto path = (root / "tuning").string();
   auto tuning = ReadDownloadTuning(path);
-  CHECK(tuning.slots == 8 && tuning.ahead_files == 256);
+  CHECK(tuning.slots == 12 && tuning.ahead_files == 256);  // PlaydenMulti default
   std::ofstream(path) << "slots=8\nahead=12\n";
   tuning = ReadDownloadTuning(path);
   CHECK(tuning.slots == 8 && tuning.ahead_files == 12);
@@ -887,7 +887,7 @@ void TuningFileDefaultsAndValidation(const std::filesystem::path& root) {
                           "server=https://host\n", "server=host\nserver=other\n", "server=\n"}) {
     std::ofstream(path) << text;
     tuning = ReadDownloadTuning(path);
-    CHECK(tuning.slots == 8 && tuning.ahead_files == 256 && tuning.preferred_server.empty());
+    CHECK(tuning.slots == 12 && tuning.ahead_files == 256 && tuning.preferred_server.empty());
   }
 }
 

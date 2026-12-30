@@ -858,6 +858,85 @@ void rail_store_collections(const std::filesystem::path& fixtures)
           "no store collections: the rail is unchanged");
 }
 
+// PlaydenMulti per-account browsing: the rail lists each saved account, its scope filters the merged library to
+// that owner (a game two accounts own shows under both; the active account's live games are its own), All stays
+// the merged default, and a search covers every account whatever account scope is chosen.
+void account_scopes_browse_each_owner()
+{
+    State state;
+    state.account().cache_available = true;
+    state.profiles = {
+        {playden::Store::kSteam, "profile-1", "Main", true, true, 111},
+        {playden::Store::kSteam, "profile-2", "Alt", false, true, 222},
+        {playden::Store::kEpic, "profile-1", "EpicMain", true, true, 333},
+        {playden::Store::kGog, "profile-9", "Empty", false, false, 0},  // no session: no rail entry
+    };
+    const auto game = [&state](GameId id, const char* title, bool active, std::vector<std::string> owners) {
+        Game value;
+        value.id = id;
+        value.title = title;
+        value.owned_by_active = active;
+        value.owner_slots = std::move(owners);
+        if (!value.owner_slots.empty()) value.owner_slot = value.owner_slots.front();
+        state.games.push_back(std::move(value));
+    };
+    game(SteamId(1), "Main Only", true, {});
+    game(SteamId(2), "Alt Only", false, {"profile-2"});
+    game(SteamId(3), "Shared Game", true, {"profile-2"});       // active + Alt both own it
+    game(SteamId(4), "Two Alts", false, {"profile-2", "profile-3"});
+    game(playden::GameId::Epic("0123456789abcdef0123456789abcdef"), "Epic Game", true, {});
+
+    const auto scopes = library_rail_scopes(state);
+    check(std::find(scopes.begin(), scopes.end(), "account:steam:profile-1") != scopes.end() &&
+              std::find(scopes.begin(), scopes.end(), "account:steam:profile-2") != scopes.end() &&
+              std::find(scopes.begin(), scopes.end(), "account:epic:profile-1") != scopes.end() &&
+              std::find(scopes.begin(), scopes.end(), "account:gog:profile-9") == scopes.end(),
+          "the rail lists each signed-in saved account, not empty slots");
+    check(account_scope(state.profiles[1]) == "account:steam:profile-2" && is_account_scope("account:gog:profile-1") &&
+              !is_account_scope("account:ea:profile-1") && !is_account_scope("steam"),
+          "account scopes name store and slot");
+    check(account_game_count(state, state.profiles[0]) == 2 && account_game_count(state, state.profiles[1]) == 3 &&
+              account_game_count(state, state.profiles[2]) == 1,
+          "account counts include shared games under each owner");
+
+    state.library.scope = "all";
+    check(filtered_games(state).size() == 5, "All is the merged library");
+    state.library.scope = "account:steam:profile-1";
+    check(filtered_games(state).size() == 2, "the active account's scope is its live games");
+    state.library.scope = "account:steam:profile-2";
+    const auto alt = filtered_games(state);
+    check(alt.size() == 3 && std::all_of(alt.begin(), alt.end(), [](const Game* value) {
+              return value->id == SteamId(2) || value->id == SteamId(3) || value->id == SteamId(4);
+          }),
+          "a non-active account's scope is its cached games, shared ones included");
+    state.library.scope = "account:epic:profile-1";
+    check(filtered_games(state).size() == 1, "an Epic account's scope is its Epic games only");
+
+    // Search ignores the account scope: it finds other accounts' games from any account view.
+    state.library.scope = "account:steam:profile-1";
+    state.library.query = "alt only";
+    check(filtered_games(state).size() == 1 && filtered_games(state).front()->id == SteamId(2),
+          "search finds another account's game from the active account's scope");
+    state.library.query = "epic game";
+    check(filtered_games(state).size() == 1, "search crosses stores and accounts");
+    state.library.query.clear();
+
+    // One saved account: no account entries (All already is that account).
+    state.profiles = {state.profiles[0]};
+    check(std::none_of(library_rail_scopes(state).begin(), library_rail_scopes(state).end(),
+                       [](const std::string& scope) { return is_account_scope(scope); }),
+          "one saved account gets no account entries");
+
+    // A removed account's scope falls back to All once accounts are known; before that it waits.
+    state.library.scope = "account:steam:profile-2";
+    state.profiles.clear();
+    check(!reconcile_account_scope(state) && state.library.scope == "account:steam:profile-2",
+          "accounts not loaded yet: the account scope waits");
+    state.profiles = {{playden::Store::kSteam, "profile-1", "Main", true, true, 111}};
+    check(reconcile_account_scope(state) && state.library.scope == "all",
+          "its account removed: the scope falls back to All");
+}
+
 int main(int argc, char** argv)
 {
     check(argc == 2, "fixture directory argument is required");
@@ -879,6 +958,7 @@ int main(int argc, char** argv)
     rail_epic_collections(fixtures);
     store_filter_narrows_the_library(fixtures);
     imported_games_fill_home_signed_out();
+    account_scopes_browse_each_owner();
     std::cout << "homebrew browse tests passed\n";
     return 0;
 }

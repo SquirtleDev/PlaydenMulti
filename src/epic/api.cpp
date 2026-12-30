@@ -20,7 +20,7 @@ constexpr std::size_t kMaxAssetsBytes = 8 * 1024 * 1024;
 constexpr std::size_t kMaxCatalogBytes = 2 * 1024 * 1024;
 constexpr std::size_t kMaxManifestApiBytes = 512 * 1024;
 constexpr std::size_t kMaxManifestFileBytes = 64 * 1024 * 1024;
-constexpr std::size_t kMaxLibraryPages = 64;
+constexpr std::size_t kMaxLibraryPages = 1000;
 
 bool SafePathToken(std::string_view text) {
   if (text.empty() || text.size() > 128) return false;

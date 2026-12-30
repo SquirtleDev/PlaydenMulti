@@ -223,7 +223,7 @@ void SharedLog(const std::string& line) {
 }
 
 // Friends kept per session, at most: a full list holds up to 2000; the rest is room for persona states of others.
-constexpr std::size_t kMaxKnownFriends = 4000;
+constexpr std::size_t kMaxKnownFriends = 20000;
 // Persona state messages logged one by one after a logon, then a summary at most this often.
 constexpr std::uint64_t kLoggedPersonaMessages = 3;
 constexpr auto kPersonaLogInterval = std::chrono::seconds(60);
@@ -585,8 +585,11 @@ class CmClient::Session {
   CmFriends Friends() const {
     CmFriends out;
     out.account = friends_listed_ ? steam_id_ : 0;
-    for (const auto& [id, known] : friends_)
+    for (const auto& [id, known] : friends_) {
       if (known.relationship == cm::kFriendRelationshipFriend) out.friends.push_back(known.person);
+      else if (known.relationship == cm::kFriendRelationshipRequestRecipient) out.incoming.push_back(known.person);
+      else if (known.relationship == cm::kFriendRelationshipRequestInitiator) out.outgoing.push_back(known.person);
+    }
     return out;
   }
 
@@ -649,7 +652,10 @@ class CmClient::Session {
       if (!known) continue;
       const bool added = known->relationship != cm::kFriendRelationshipFriend;
       known->relationship = relation.relationship;
-      if (relation.relationship == cm::kFriendRelationshipFriend && (added || !list.incremental))
+      if ((relation.relationship == cm::kFriendRelationshipFriend ||
+           relation.relationship == cm::kFriendRelationshipRequestRecipient ||
+           relation.relationship == cm::kFriendRelationshipRequestInitiator) &&
+          (added || !list.incremental))
         friend_requests_.insert(relation.steam_id);
     }
     friends_listed_ = true;

@@ -61,6 +61,16 @@ class Source final : public FriendsSource {
     std::lock_guard<std::mutex> lock(mutex);
     return friends;
   }
+  std::uint64_t added_from = 0, added_to = 0;
+  std::string AddFriend(const StoredSession& session, std::uint64_t target, const std::atomic<bool>&) override {
+    std::lock_guard<std::mutex> lock(mutex);
+    added_from = session.steam_id;
+    added_to = target;
+    return target == 76561197960265729ull ? "refused" : "";
+  }
+  std::uint64_t ResolveVanity(const std::string& name, const std::atomic<bool>&) override {
+    return name == "gaben" ? 76561197960287930ull : 0;
+  }
   int Connects() const {
     std::lock_guard<std::mutex> lock(mutex);
     return connects;
@@ -219,7 +229,33 @@ void AccountChangesAndSignOut() {
 
 }  // namespace
 
+void ParsesFriendTargetsAndAdds() {
+  using playden::steam::ParseFriendTarget;
+  assert(ParseFriendTarget("22202") == 76561197960287930ull);            // friend code
+  assert(ParseFriendTarget("76561197960287930") == 76561197960287930ull);
+  assert(ParseFriendTarget("[U:1:22202]") == 76561197960287930ull);
+  assert(ParseFriendTarget("STEAM_0:0:11101") == 76561197960287930ull);
+  assert(ParseFriendTarget("https://steamcommunity.com/profiles/76561197960287930") == 76561197960287930ull);
+  assert(ParseFriendTarget("gaben") == std::nullopt);                    // username: resolve
+  assert(ParseFriendTarget("0") == 0);
+  Source source;
+  Sessions sessions;
+  FriendsService service(source, sessions, Fast());
+  StoredSession sender;
+  sender.steam_id = 76561198000000001ull;
+  service.AddFriend(sender, "Alt account", "gaben");
+  std::optional<FriendsService::AddResult> result;
+  for (int i = 0; i < 200 && !result; ++i) {
+    result = service.TakeAddResult();
+    if (!result) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  assert(result && result->ok);
+  assert(source.added_from == sender.steam_id && source.added_to == 76561197960287930ull);
+  service.Shutdown();
+}
+
 int main() {
+  ParsesFriendTargetsAndAdds();
   NothingWhileNotWanted();
   ConnectsOnceAndPublishesPushes();
   ReconnectsWithBackoff();

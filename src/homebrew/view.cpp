@@ -1873,6 +1873,14 @@ class Render::Impl
                 if (const StoreCollection *collection = find_store_collection(state, scope))
                     entry.title = collection->name, entry.value = std::to_string(store_collection_count(state, *collection));
             }
+            else if (rail.kind == RailEntryKind::kAccount)
+            {
+                // One saved account's own library (PlaydenMulti): its name, its store, its game count.
+                if (const LiveProfile *profile = find_account_profile(state, scope))
+                    entry.title = profile->display_name.empty() ? profile->id : profile->display_name,
+                    entry.second = store_title(rail.store) + " account" + (profile->active ? " · active" : ""),
+                    entry.value = std::to_string(account_game_count(state, *profile));
+            }
             else if (scope == "installed")
                 entry.title = "Installed", entry.value = std::to_string(installed);
             else if (scope == "all")
@@ -3167,7 +3175,10 @@ class Render::Impl
 
     static std::uint64_t friend_id(const ViewRow &row)
     {
-        return row.key.rfind("friend-", 0) == 0 ? std::strtoull(row.key.c_str() + 7, nullptr, 10) : 0;
+        // friend-<id>, friend-request-<id>, friend-outgoing-<id>
+        if (row.key.rfind("friend-", 0) != 0) return 0;
+        const auto dash = row.key.rfind('-');
+        return dash == std::string::npos ? 0 : std::strtoull(row.key.c_str() + dash + 1, nullptr, 10);
     }
 
     gfx::Color friend_tone(std::string_view tone) const
@@ -3183,8 +3194,8 @@ class Render::Impl
         const float pad = (box.h - avatar_size) * 0.5F;
         friend_avatar(scene_, state, friend_id(row), {box.x + pad, box.y + pad, avatar_size, avatar_size},
                       amount > 0.01F ? gfx::Color::rgb(0x2A2623) : kPanel);
-        const bool join = row.value == "Join";
-        const float join_w = join ? fonts_.display.measure("Join", 24.0F) + 40.0F : 0.0F;
+        const bool join = row.value == "Join" || row.value == "Accept";
+        const float join_w = join ? fonts_.display.measure(row.value, 24.0F) + 40.0F : 0.0F;
         const float text_x = box.x + pad * 2.0F + avatar_size - 4.0F;
         const float text_w = box.x + box.w - text_x - (join ? join_w + 24.0F : 0.0F) - 20.0F;
         dynamic_text(row.title, text_x, box.cy() - 4.0F, 30.0F, kText, text_w);
@@ -3197,7 +3208,7 @@ class Render::Impl
                 scene_.rounded_rect(pill, 8.0F, kAccent);
             else
                 scene_.bordered_rect(pill, 8.0F, kText.with_alpha(0.0F), 2.0F, kText.with_alpha(0.2F));
-            ui::text(scene_, fonts_.display, "Join", pill.cx(), pill.cy() + 9.0F, 24.0F,
+            ui::text(scene_, fonts_.display, row.value, pill.cx(), pill.cy() + 9.0F, 24.0F,
                      amount > 0.01F ? theme_.on_primary : kText, gfx::Align::center);
         }
         focus_ring(scene_, box, amount, true);

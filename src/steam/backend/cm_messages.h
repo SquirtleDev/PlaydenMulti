@@ -224,7 +224,9 @@ bool DecodeFreeLicenseResponse(const std::vector<std::uint8_t>& body, FreeLicens
 
 // CMsgClientFriendsList (767), pushed after logon and on every change: incremental = 1, repeated friends = 2
 // {ulfriendid = 1 fixed64, efriendrelationship = 2}.
+inline constexpr std::uint32_t kFriendRelationshipRequestRecipient = 2;  // they asked us
 inline constexpr std::uint32_t kFriendRelationshipFriend = 3;
+inline constexpr std::uint32_t kFriendRelationshipRequestInitiator = 4;  // we asked them
 struct FriendRelation {
   std::uint64_t steam_id = 0;
   std::uint32_t relationship = 0;

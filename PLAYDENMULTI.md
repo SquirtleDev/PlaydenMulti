@@ -14,6 +14,10 @@ multi-account switching for Steam, Epic and GOG. Same app title `FAKE77031`, sam
   switching a saved account restores it now). No restart, no dead empty slot.
 - Switching is blocked while a game is running or a download is active.
 - Unlimited slots (3+ Steam accounts verified in the profile-store fixture).
+- Library: **All** is the merged library of every saved account (the default). With two or
+  more saved accounts the Library rail also lists each account (Steam/Epic/GOG) with its game
+  count; choosing one browses only that account's games (a game two accounts own shows under
+  both). Search always covers every account, whatever account is being browsed.
 - Friends merge across saved Steam accounts: the active account is live,
   other accounts contribute cached friends with an owner badge (status is
   never shown live for a cached account; duplicates dedupe).

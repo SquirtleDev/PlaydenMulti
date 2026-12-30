@@ -252,7 +252,9 @@ struct CmFriend {
 };
 struct CmFriends {
   std::uint64_t account = 0;  // the SteamID these are the friends of; 0 before any list
-  std::vector<CmFriend> friends;  // relationship Friend only, by SteamID
+  std::vector<CmFriend> friends;   // relationship Friend only, by SteamID
+  std::vector<CmFriend> incoming;  // relationship RequestRecipient: they asked, Accept adds them
+  std::vector<CmFriend> outgoing;  // relationship RequestInitiator: we asked, waiting on them
 };
 // How many times the shared session's friends or their persona states changed. Safe from any thread.
 std::uint64_t CmFriendChanges(const CmSharedSession& shared);

@@ -120,6 +120,51 @@ std::string_view store_name(Store store)
     return {};
 }
 
+// PlaydenMulti per-account scopes: "account:<store>:<slot>" (slot ids repeat across stores, so both are named).
+constexpr std::string_view kAccountScopePrefix = "account:";
+
+std::optional<std::pair<Store, std::string_view>> parse_account_scope(std::string_view scope)
+{
+    if (scope.rfind(kAccountScopePrefix, 0) != 0)
+        return std::nullopt;
+    const std::string_view rest = scope.substr(kAccountScopePrefix.size());
+    const std::size_t colon = rest.find(':');
+    if (colon == std::string_view::npos || colon + 1 >= rest.size())
+        return std::nullopt;
+    const auto store = rail_store(rest.substr(0, colon));
+    if (!store || *store == Store::kLocal || *store == Store::kEa)
+        return std::nullopt;  // saved accounts are Steam, Epic and GOG only
+    return std::pair{*store, rest.substr(colon + 1)};
+}
+
+// The saved accounts the rail lists: signed-in slots only (an empty slot has no library to browse).
+std::vector<const LiveProfile*> saved_accounts(const State& state)
+{
+    std::vector<const LiveProfile*> result;
+    for (const LiveProfile& profile : state.profiles)
+        if (profile.has_session)
+            result.push_back(&profile);
+    return result;
+}
+
+bool account_is_active(const State& state, Store store, std::string_view slot)
+{
+    return std::any_of(state.profiles.begin(), state.profiles.end(), [store, slot](const LiveProfile& profile) {
+        return profile.store == store && profile.active && profile.id == slot;
+    });
+}
+
+// game_owned_by_account with the active check hoisted out (the rail counts every account each frame).
+bool game_owned_by(const Game& game, Store store, std::string_view slot, bool slot_is_active)
+{
+    if (game.id.store != store || slot.empty())
+        return false;
+    if (game.owner_slot == slot ||
+        std::find(game.owner_slots.begin(), game.owner_slots.end(), slot) != game.owner_slots.end())
+        return true;
+    return slot_is_active && game.owned_by_active;  // the active account's live games carry no slot
+}
+
 bool store_has_collections(const State& state, Store store)
 {
     return store != Store::kLocal && !store_collections_of(state, store).empty();
@@ -162,6 +207,11 @@ std::vector<const Game*> filtered_games(const State& state)
         return game.folded_title.empty() ? folded_titles.at(game.id) : game.folded_title;
     };
     const Collection* collection = selected_collection(state);
+    // Per-account scope (PlaydenMulti): only that saved account's own games. A search ignores it, so searching
+    // always covers every account in the merged library, whoever owns the match.
+    const auto account = parse_account_scope(state.library.scope);
+    const bool account_scope = account && query.empty();
+    const bool account_active = account && account_is_active(state, account->first, account->second);
     // A store collection lists its games in the library; one not (yet) known lists none.
     const bool store_scope = is_store_collection_scope(state.library.scope);
     const StoreCollection* store_collection = store_scope ? find_store_collection(state, state.library.scope) : nullptr;
@@ -178,6 +228,8 @@ std::vector<const Game*> filtered_games(const State& state)
         if (state.library.scope == "hidden" && !state.library.hidden.contains(game.id))
             continue;
         if (const auto store = rail_store(state.library.scope); store && game.id.store != *store)
+            continue;
+        if (account_scope && !game_owned_by(game, account->first, account->second, account_active))
             continue;
         if (collection != nullptr && !collection->members.contains(game.id))
             continue;
@@ -220,7 +272,7 @@ std::vector<const Game*> filtered_games(const State& state)
     // Dedupe (PlaydenMulti): in All scope with no store filter, same game on multiple
     // stores shows once. Prefer installed, then Steam > Epic > GOG > EA > Local.
     // Other copies stay reachable as "Also on <store>" in the install sheet.
-    if (state.library.scope == "all" && !store_filter && !collection && !store_collection) {
+    if ((state.library.scope == "all" || (account && !query.empty())) && !store_filter && !collection && !store_collection) {
         auto norm = [](const std::string& t){ std::string o; for (unsigned char c : t) if (std::isalnum(c)) o += char(std::tolower(c)); return o; };
         auto rank = [&](const Game* g){
             int store_rank = g->id.store == Store::kSteam ? 0 : g->id.store == Store::kEpic ? 1 : g->id.store == Store::kGog ? 2 : g->id.store == Store::kEa ? 3 : 4;
@@ -483,6 +535,8 @@ bool is_store_collection_scope(std::string_view scope)
 
 std::string scope_store(std::string_view scope)
 {
+    if (const auto account = parse_account_scope(scope))
+        return std::string(store_name(account->first));
     for (const auto& [prefix, store] : kStoreCollectionPrefixes)
         if (scope.rfind(prefix, 0) == 0 && scope.size() > prefix.size())
             return std::string(store_name(store));
@@ -580,6 +634,12 @@ std::vector<RailEntry> library_rail_entries(const State& state)
     if (stores.empty())
         if (const auto store = only_store(state); store && store_has_collections(state, *store))
             add_folder(store_name(*store), *store, false);
+    // PlaydenMulti: one entry per saved account, so each account's library can be browsed on its own; All above
+    // stays the merged default. One saved account needs no entry (it is All / its store already).
+    if (const std::vector<const LiveProfile*> accounts = saved_accounts(state); accounts.size() >= 2)
+        for (const LiveProfile* profile : accounts)
+            result.push_back({account_scope(*profile), RailEntryKind::kAccount,
+                              std::string(store_name(profile->store)), false, true});
     for (const Collection& collection : state.library.collections)
         result.push_back({collection.id, RailEntryKind::kScope});
     result.push_back({"new-collection", RailEntryKind::kNewCollection});
@@ -678,6 +738,48 @@ bool reconcile_store_collection_scope(State& state)
         return false;  // the list may still come: the grid waits, as for the library
     // The store's own games while it has any (its "All" row, its scope row, or All itself when it has every game).
     state.library.scope = has_store_games(state, *known) ? store : "all";
+    return true;
+}
+
+std::string account_scope(const LiveProfile& profile)
+{
+    return std::string(kAccountScopePrefix) + std::string(store_name(profile.store)) + ":" + profile.id;
+}
+
+bool is_account_scope(std::string_view scope)
+{
+    return parse_account_scope(scope).has_value();
+}
+
+const LiveProfile* find_account_profile(const State& state, std::string_view scope)
+{
+    const auto account = parse_account_scope(scope);
+    if (!account)
+        return nullptr;
+    for (const LiveProfile& profile : state.profiles)
+        if (profile.store == account->first && profile.id == account->second)
+            return &profile;
+    return nullptr;
+}
+
+bool game_owned_by_account(const State& state, const Game& game, Store store, std::string_view slot)
+{
+    return game_owned_by(game, store, slot, account_is_active(state, store, slot));
+}
+
+std::size_t account_game_count(const State& state, const LiveProfile& profile)
+{
+    return static_cast<std::size_t>(std::count_if(state.games.begin(), state.games.end(), [&](const Game& game) {
+        return game_owned_by(game, profile.store, profile.id, profile.active);
+    }));
+}
+
+bool reconcile_account_scope(State& state)
+{
+    if (!is_account_scope(state.library.scope) || state.profiles.empty() ||
+        find_account_profile(state, state.library.scope) != nullptr)
+        return false;  // no accounts known yet: the scope may still be right, so it waits
+    state.library.scope = "all";  // its account was removed: back to the merged library
     return true;
 }
 

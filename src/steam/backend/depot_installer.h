@@ -89,7 +89,7 @@ struct InstallProgress {
 };
 
 struct DownloadTuning {
-  int slots = 8;
+  int slots = 12;  // PlaydenMulti: more parallel chunks by default (clamped 1..16; slow-network uses 16)
   int ahead_files = 256;
   std::string preferred_server;  // empty uses Steam's order
   bool fastest = false;          // race the servers at download start and keep checking (preferred_server is unused)
@@ -117,7 +117,7 @@ struct InstallStats : CdnStats {
   std::uint64_t chunks_done = 0, chunks_skipped = 0, compressed_bytes = 0, original_bytes = 0;
   std::uint64_t files_created = 0, folders_created = 0, chunk_retries = 0, corrupt_retries = 0;
   std::uint64_t files_total = 0, download_total = 0, chunks_pending = 0, files_pending = 0, bytes_pending = 0;
-  std::uint32_t slots = 8, reuse = 1, ahead_files = 256;
+  std::uint32_t slots = 12, reuse = 1, ahead_files = 256;
   std::uint32_t peak_waiting = 0, peak_active = 0;
   std::vector<InstallServerStats> server_stats;  // first eight servers, then one "other" bucket
 };

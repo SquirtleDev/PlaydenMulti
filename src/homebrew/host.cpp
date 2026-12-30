@@ -519,6 +519,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<playden::steam::WorkshopListingService> workshop_listing;
     // Steam friends, online-steam only.
     std::unique_ptr<playden::steam::CmClient> friends_cm;
+    std::unique_ptr<playden::steam::CmClient> add_friend_cm;
     std::unique_ptr<playden::LocalSessionRepository> friends_sessions;
     std::unique_ptr<playden::steam::CmFriendsSource> friends_source;
     std::unique_ptr<playden::steam::FriendsService> friends;
@@ -875,7 +876,9 @@ int main(int argc, char** argv) {
             friends_cm->SetOwner("friends");
             friends_cm->SetSharedSession(steam_cm);
             friends_sessions = std::make_unique<playden::LocalSessionRepository>(options->data_directory.string(), playden::LocalSessionRepository::DiagnosticReport{}, session_vault.get());
-            friends_source = std::make_unique<playden::steam::CmFriendsSource>(*friends_cm, steam_cm);
+            add_friend_cm = std::make_unique<playden::steam::CmClient>(PLAYDEN_HOMEBREW_CA_BUNDLE, *library_storage);
+            add_friend_cm->SetOwner("add-friend");
+            friends_source = std::make_unique<playden::steam::CmFriendsSource>(*friends_cm, steam_cm, add_friend_cm.get(), PLAYDEN_HOMEBREW_CA_BUNDLE);
             friends = std::make_unique<playden::steam::FriendsService>(*friends_source, *friends_sessions);
             friends->SetLog([log_directory](const std::string& line) { playden::app::AppendLogLine(log_directory, "steam-cm.log", line); });
         }

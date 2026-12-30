@@ -54,7 +54,7 @@
 namespace playden::epic {
 
 inline constexpr std::uint64_t kEpicSpaceMargin = 64ull * 1024 * 1024;
-inline constexpr int kDefaultParallel = 8;
+inline constexpr int kDefaultParallel = 12;  // PlaydenMulti (max stays 16)
 inline constexpr int kMaxParallel = 16;
 inline constexpr std::size_t kWorkerStackBytes = 256 * 1024;
 inline constexpr std::size_t kPlannerStackBytes = 1024 * 1024;

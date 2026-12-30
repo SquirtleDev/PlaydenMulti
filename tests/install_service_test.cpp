@@ -2390,8 +2390,8 @@ int main() {
                                "copy ea-1039093\n").empty());
   }
   std::string many_requests;
-  for (int app = 1; app <= 70; ++app) many_requests += std::to_string(app) + "\n";
-  CHECK(ParseInstallRequests(many_requests).size() == 64);
+  for (int app = 1; app <= 600; ++app) many_requests += std::to_string(app) + "\n";
+  CHECK(ParseInstallRequests(many_requests).size() == InstallService::kMaxJobs);  // PlaydenMulti: was 64
   {
     // Installed records must survive removal of the title's /app0 view.
     const auto stable = std::filesystem::temp_directory_path() /

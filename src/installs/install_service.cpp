@@ -14,6 +14,7 @@
 #include <cstring>
 #include <set>
 #include <string_view>
+#include <unordered_set>
 
 namespace playden::installs {
 using steam::DownloadEstimate;
@@ -29,7 +30,7 @@ bool ValidVolumeId(std::string_view id);
 std::vector<InstallRequest> ParseInstallRequests(const std::string& text) {
   std::vector<InstallRequest> requests;
   std::string_view remaining(text);
-  while (!remaining.empty() && requests.size() < 64) {
+  while (!remaining.empty() && requests.size() < InstallService::kMaxJobs) {
     const auto newline = remaining.find('\n');
     auto line = remaining.substr(0, newline);
     remaining = newline == std::string_view::npos ? std::string_view{} : remaining.substr(newline + 1);
@@ -123,9 +124,17 @@ std::vector<CompletedDownload> AllCompletedDownloads(const std::vector<Installed
                                                      const std::vector<std::pair<GameId, std::int64_t>>& dismissed,
                                                      std::int64_t now) {
   std::vector<CompletedDownload> completed;
+  // PlaydenMulti: hash the dismissals once; a linear find per game is O(installed x dismissed).
+  struct DismissedHash {
+    std::size_t operator()(const std::pair<GameId, std::int64_t>& value) const {
+      return std::hash<GameId>{}(value.first) * 1315423911u + std::hash<std::int64_t>{}(value.second);
+    }
+  };
+  const std::unordered_set<std::pair<GameId, std::int64_t>, DismissedHash> dismissed_set(dismissed.begin(),
+                                                                                          dismissed.end());
   for (const auto& game : installed) {
     if (game.finished_at <= 0 || game.finished_at > now || now - game.finished_at > kCompletedDays * 24 * 60 * 60) continue;
-    if (std::find(dismissed.begin(), dismissed.end(), std::make_pair(game.id, game.finished_at)) != dismissed.end()) continue;
+    if (dismissed_set.contains({game.id, game.finished_at})) continue;
     completed.push_back({game.id, game.install_bytes, game.volume_id, game.finished_at, game.update_bytes, game.updated});
   }
   std::stable_sort(completed.begin(), completed.end(), [](const CompletedDownload& left, const CompletedDownload& right) {
@@ -548,7 +557,10 @@ void InstallService::Scan() {
     // game's line with more than about 850 excluded DLC.
     std::vector<char> buffer(64 * 1024);
     char* const line = buffer.data();
-    while (std::fgets(line, static_cast<int>(buffer.size()), registry) && entries.size() < kMaxJobs * 4) {
+    // PlaydenMulti: the registry holds installed games too, not just jobs, so its read bound must not
+    // follow kMaxJobs (256 entries truncated a big installed library). 100k is a corrupt-file guard.
+    std::unordered_set<GameId> seen_ids;
+    while (std::fgets(line, static_cast<int>(buffer.size()), registry) && entries.size() < 100'000) {
       const auto length = std::strcspn(line, "\r\n");
       // A line longer than the buffer isn't one Playden wrote: it and its remainder are skipped.
       if (line[length] == '\0' && length == buffer.size() - 1) {
@@ -563,8 +575,7 @@ void InstallService::Scan() {
         continue;
       }
       if (entry->volume_id.empty()) entry->volume_id = volumes_.front().id;
-      if (std::none_of(entries.begin(), entries.end(), [&](const RegistryEntry& other) { return other.id == entry->id; }))
-        entries.push_back(std::move(*entry));
+      if (seen_ids.insert(entry->id).second) entries.push_back(std::move(*entry));
     }
     std::fclose(registry);
   }
@@ -709,7 +720,7 @@ void InstallService::Scan() {
   // "<key>\t<finish time>" per finished download the player took off Completed.
   if (FILE* file = std::fopen((primary + "/" + kDismissed).c_str(), "r")) {
     char line[128];
-    while (std::fgets(line, sizeof(line), file) && dismissed_.size() < kMaxJobs * 4) {
+    while (std::fgets(line, sizeof(line), file) && dismissed_.size() < 100'000) {  // corrupt-file guard, as above
       const std::string_view text(line, std::strcspn(line, "\r\n"));
       const auto tab = text.find('\t');
       if (tab == std::string_view::npos) continue;

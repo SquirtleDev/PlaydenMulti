@@ -640,9 +640,9 @@ void live_friends_join_and_invite(const std::filesystem::path& base) {
     model.UpdateStoreDetails(SteamId(220), "A game.", {"Action"}, "full", true);
 
     std::vector<Friend> friends = {{1001, "Mara", 1, 220, "", 5001, std::string(40, 'a')}, {1002, "Rui", 1, 440, "", 5002, ""}};
-    for (std::uint64_t id = 2000; id < 2020; ++id) friends.push_back({id, "Friend " + std::to_string(id), 1, 0, "", 0, ""});
+    for (std::uint64_t id = 2000; id < 2140; ++id) friends.push_back({id, "Friend " + std::to_string(id), 1, 0, "", 0, ""});
     model.UpdateFriends(friends, true, false);
-    check(model.state().friends.size() == 22, "friends: the controller's friends reach the model");
+    check(model.state().friends.size() == 142, "friends: the controller's friends reach the model");
     for (int step = 0; step < 6 && model.state().navigation.route != Route::Friends; ++step) {
         model.action("r1");
     }
@@ -720,19 +720,19 @@ void live_friends_join_and_invite(const std::filesystem::path& base) {
     check(model.state().navigation.route == Route::Details && model.state().navigation.detail_id == SteamId(220),
           "friends: the game's page shows the start");
 
-    // The page: Friends playing and Invite friends; the sheet takes 16 friends at most.
+    // The page: Friends playing and Invite friends; the sheet takes 128 friends at most (PlaydenMulti: was 16).
     check(find_row(model, "friends-playing") && find_row(model, "friend-1001") && !find_row(model, "friend-1002"),
           "friends: the game page lists the friends playing it");
     check(find_row(model, "details-invite"), "friends: Invite friends beside Play once the game is Online");
     activate(model, "details-invite");
-    for (std::uint64_t id = 2000; id < 2020; ++id) activate(model, "invite-friend-" + std::to_string(id));
-    const auto* left_out = find_row(model, "invite-friend-2019");
-    check(left_out && !left_out->selected && !left_out->enabled, "friends: a 17th friend can't be picked");
+    for (std::uint64_t id = 2000; id < 2140; ++id) activate(model, "invite-friend-" + std::to_string(id));
+    const auto* left_out = find_row(model, "invite-friend-2139");
+    check(left_out && !left_out->selected && !left_out->enabled, "friends: a 129th friend can't be picked");
     activate(model, "invite-play");
     launches = model.TakeRuntimeOnlineLaunches();
-    check(launches.count(SteamId(220)) && launches[SteamId(220)].invites.size() == 16 &&
+    check(launches.count(SteamId(220)) && launches[SteamId(220)].invites.size() == 128 &&
               launches[SteamId(220)].connect_lobby == 0 && model.TakeRuntimePlayRequests().size() == 1,
-          "friends: Play and invite plays with 16 friends to invite");
+          "friends: Play and invite plays with 128 friends to invite");
     // A plain Play asks the bridge nothing.
     activate(model, "details-play");
     check(model.TakeRuntimeOnlineLaunches().empty() && model.TakeRuntimePlayRequests().size() == 1,
@@ -5437,7 +5437,7 @@ void live_manage_move(const std::filesystem::path& base) {
     check(model.view().surface == "context" && model.TakeInstallRequests().empty(), "move: the disabled row does nothing");
 }
 
-// The Queue holds 64 jobs: a batch of updates or moves that doesn't fit is not queued, the games stay
+// The Queue holds kQueueJobLimit jobs: a batch of updates or moves that doesn't fit is not queued, the games stay
 // checked, and the alert says how many more it takes.
 void live_manage_queue_full(const std::filesystem::path& base) {
     using playden::homebrew::InstallRequestKind;
@@ -5461,7 +5461,7 @@ void live_manage_queue_full(const std::filesystem::path& base) {
         for (std::size_t index = 0; index < count; ++index) jobs[index].game_id = SteamId(static_cast<std::uint32_t>(1000 + index));
         model.UpdateInstalls(jobs, installed);
     };
-    queue(63);
+    queue(playden::homebrew::kQueueJobLimit - 1);
     model.BeginUpdateCheckLoad(kAccount);
     playden::SavedUpdateCheck saved;
     saved.checked_at = kNow - 60 * 60;
@@ -5492,7 +5492,7 @@ void live_manage_queue_full(const std::filesystem::path& base) {
     check(model.TakeInstallRequests().empty() && navigation.modals.back().title == "The Queue is full",
           "queue full: two moves with room for one queue nothing");
     activate(model, "alert-ok");
-    queue(62);
+    queue(playden::homebrew::kQueueJobLimit - 2);
     model.action("triangle");
     const auto moves = model.TakeInstallRequests();
     check(moves.size() == 2 && moves[0].kind == InstallRequestKind::Move && navigation.route == Route::Downloads,

@@ -75,7 +75,7 @@ class EaLibrarySource final : public LibrarySource {
   std::vector<LibraryEvent> Pump(std::size_t max_events) override;
 
   // EA's pages are 100 games: a library of more than kMaxOwnedPages pages fails the refresh (the saved one stays).
-  static constexpr std::size_t kMaxOwnedPages = 50;
+  static constexpr std::size_t kMaxOwnedPages = 1000;
 
   // The EA game slug of a listed game (its EA value), from this run's last refresh: what its page asks EA for.
   std::optional<std::string> SlugOf(const std::string& value) const;

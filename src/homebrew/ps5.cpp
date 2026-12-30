@@ -1535,6 +1535,7 @@ int main() {
         playden::steam::WorkshopListingService workshop_listing(workshop_sessions, std::move(workshop_config));
         // Steam friends, online-steam only: kept on the shared session, read by the friends worker.
         std::unique_ptr<playden::steam::CmClient> friends_cm;
+        std::unique_ptr<playden::steam::CmClient> add_friend_cm;
         std::unique_ptr<playden::LocalSessionRepository> friends_sessions;
         std::unique_ptr<playden::steam::CmFriendsSource> friends_source;
         std::unique_ptr<playden::steam::FriendsService> friends;
@@ -1543,7 +1544,9 @@ int main() {
             friends_cm->SetOwner("friends");
             friends_cm->SetSharedSession(steam_cm);
             friends_sessions = std::make_unique<playden::LocalSessionRepository>(user_root, playden::LocalSessionRepository::DiagnosticReport{}, &session_vault);
-            friends_source = std::make_unique<playden::steam::CmFriendsSource>(*friends_cm, steam_cm);
+            add_friend_cm = std::make_unique<playden::steam::CmClient>(paths.trust_store, library_storage);
+            add_friend_cm->SetOwner("add-friend");
+            friends_source = std::make_unique<playden::steam::CmFriendsSource>(*friends_cm, steam_cm, add_friend_cm.get(), paths.trust_store);
             friends = std::make_unique<playden::steam::FriendsService>(*friends_source, *friends_sessions);
             friends->SetLog([](const std::string& line) { playden::app::AppendLogLine(log_root, "steam-cm.log", line); });
         }

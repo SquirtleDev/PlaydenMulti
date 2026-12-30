@@ -44,6 +44,7 @@ enum class RailEntryKind {
                        // store section, or alone where the section would be when one store has every game (2A)
     kStoreAll,         // "steam", "gog": the first row in an open store, all its games
     kStoreCollection,  // "steam-collection:<id>", "gog-tag:<id>", "epic-collection:<id>": an open store's collection
+    kAccount,          // "account:<store>:<slot>": one saved account's own games (PlaydenMulti)
     kNewCollection,    // "new-collection"
 };
 struct RailEntry {
@@ -54,7 +55,8 @@ struct RailEntry {
     bool section = false;  // in the store section, which dividers set apart
 };
 // The rail's entries in order: Installed, All, Favorites, Hidden, the store section (a folder with its rows when
-// open), the collections, then "new-collection".
+// open), one entry per saved account when two or more accounts are saved (PlaydenMulti; All stays the merged
+// default), the collections, then "new-collection".
 [[nodiscard]] std::vector<RailEntry> library_rail_entries(const State& state);
 // The keys of library_rail_entries. `selected_index` counts in this list; dividers are not in it.
 [[nodiscard]] std::vector<std::string> library_rail_scopes(const State& state);
@@ -85,6 +87,19 @@ void reconcile_library_rail_focus(State& state);
 // A chosen store collection that its store no longer has (its list is known) falls back to the store's games, or
 // All when the store has no games. True when the scope changed.
 bool reconcile_store_collection_scope(State& state);
+// PlaydenMulti per-account browsing: the scope naming one saved account, "account:<store>:<slot>".
+[[nodiscard]] std::string account_scope(const LiveProfile& profile);
+[[nodiscard]] bool is_account_scope(std::string_view scope);
+// The saved account a scope names, or null (not an account scope, or no such saved account).
+[[nodiscard]] const LiveProfile* find_account_profile(const State& state, std::string_view scope);
+// Whether a game is in a saved account's own library: a merged copy lists every owner slot, and the active
+// account owns the games it lists live (owned_by_active).
+[[nodiscard]] bool game_owned_by_account(const State& state, const Game& game, Store store, std::string_view slot);
+// How many of the library's games a saved account owns (its rail count).
+[[nodiscard]] std::size_t account_game_count(const State& state, const LiveProfile& profile);
+// A chosen account scope whose account is gone (removed, once the saved accounts are known) falls back to All,
+// the merged library. True when the scope changed. While no accounts are known yet the scope waits.
+bool reconcile_account_scope(State& state);
 // The rail's store section: "steam", "gog" and "imported" (Store::kLocal), each while it has games, in
 // that order. Empty while the games come from one store, where an entry would repeat All.
 [[nodiscard]] std::vector<std::string> library_store_scopes(const State& state);

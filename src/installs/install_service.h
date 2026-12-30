@@ -173,7 +173,7 @@ struct CompletedDownload {
 // names the finish time, so installing the game again lists it again), newest first, at most
 // `kMaxCompleted`.
 inline constexpr std::int64_t kCompletedDays = 7;
-inline constexpr std::size_t kMaxCompleted = 20;
+inline constexpr std::size_t kMaxCompleted = 200;  // PlaydenMulti: was 20, cut a big batch's Completed list
 std::vector<CompletedDownload> CompletedDownloads(const std::vector<InstalledGame>& installed,
                                                   const std::vector<std::pair<GameId, std::int64_t>>& dismissed,
                                                   std::int64_t now);
@@ -404,7 +404,8 @@ class InstallService {
 
   // The folder a game uses (or would use if installed now); empty if its volume is unknown.
   std::string RootFor(GameId id);
-  static constexpr std::size_t kMaxJobs = 64;
+  // PlaydenMulti: was 64; a merged multi-account library queues far more than that at once.
+  static constexpr std::size_t kMaxJobs = 512;
   static constexpr const char* kPrimaryVolumeId = "internal";
 
  private:

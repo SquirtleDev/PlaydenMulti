@@ -77,7 +77,7 @@ int64_t ShcFileTimeToUnix(uint64_t filetime);
 
 /* The one-launch file (runtime/online_session.h RenderOnlineLaunch): written=<Unix seconds>, then connect_lobby=<id> and
  * invite=<steamid> lines. */
-enum { SHC_LAUNCH_MAX_INVITES = 16, SHC_LAUNCH_MAX_AGE_SECONDS = 120 };
+enum { SHC_LAUNCH_MAX_INVITES = 128, SHC_LAUNCH_MAX_AGE_SECONDS = 120 }; /* PlaydenMulti: was 16 */
 typedef struct {
   uint64_t connect_lobby;                    /* a friend's lobby to join; 0 for none */
   uint64_t invites[SHC_LAUNCH_MAX_INVITES]; /* friends to invite to the first lobby the game is in */

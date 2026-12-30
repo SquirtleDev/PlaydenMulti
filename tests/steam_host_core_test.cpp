@@ -180,9 +180,9 @@ void TestLaunch() {
   assert(!Launch("written=1794000000\n", now, &launch) && !Launch("", now, &launch));
   assert(!Launch("written=1794000000\nconnect_lobby=0\ninvite=0\ninvite=x\n", now, &launch));
 
-  // Repeats once, at most 16 friends, in order.
+  // Repeats once, at most SHC_LAUNCH_MAX_INVITES friends, in order.
   std::string many = "written=1794000000\ninvite=1\ninvite=1\n";
-  for (int i = 2; i <= 20; ++i) many += "invite=" + std::to_string(i) + "\n";
+  for (int i = 2; i <= SHC_LAUNCH_MAX_INVITES + 4; ++i) many += "invite=" + std::to_string(i) + "\n";
   assert(Launch(many, now, &launch) && launch.invite_count == SHC_LAUNCH_MAX_INVITES);
   for (int i = 0; i < SHC_LAUNCH_MAX_INVITES; ++i) assert(launch.invites[i] == static_cast<std::uint64_t>(i + 1));
 }

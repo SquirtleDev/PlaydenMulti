@@ -66,7 +66,7 @@ inline constexpr const char* kOnlineLaunchFile = "online-launch.txt";
 // What the host of a launcher leaves to the program the launcher starts (chain=1), and its "alive=<Unix seconds>" stamp.
 inline constexpr const char* kOnlineSessionNextFile = "online-session.next.txt";
 inline constexpr const char* kOnlineSessionAliveFile = "online-session.next.alive";
-inline constexpr std::size_t kOnlineLaunchMaxInvites = 16;
+inline constexpr std::size_t kOnlineLaunchMaxInvites = 128;  // PlaydenMulti: was 16 (SHC_LAUNCH_MAX_INVITES matches)
 
 // A login ID that is never Playden's own, so neither session replaces the other, and stable for a device.
 std::uint32_t BridgeLoginId(std::uint32_t playden_login_id);

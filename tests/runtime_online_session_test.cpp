@@ -101,7 +101,7 @@ int main() {
   CHECK(RenderOnlineSession(unknown).empty());
 
   // The one-launch file (tools/steam-online/core SolParseLaunch): when it was written (the bridge ignores one left over
-  // from a failed start), a lobby to join and up to 16 different friends to invite; nothing asked gives nothing.
+  // from a failed start), a lobby to join and up to 128 different friends to invite; nothing asked gives nothing.
   constexpr std::int64_t kWritten = 1762700000;
   CHECK(RenderOnlineLaunch({}, kWritten).empty() && RenderOnlineLaunch({}).empty());
   CHECK(RenderOnlineLaunch({0, {0, 0}}, kWritten).empty());
@@ -112,14 +112,14 @@ int main() {
   {
     OnlineLaunch many;
     many.connect_lobby = 7;
-    for (std::uint64_t id = 1; id <= 20; ++id) many.invites.push_back(76561198000000000ULL + id);
+    for (std::uint64_t id = 1; id <= 140; ++id) many.invites.push_back(76561198000000000ULL + id);
     const auto text = RenderOnlineLaunch(many, kWritten);
     std::size_t lines = 0;
     for (std::size_t at = 0; (at = text.find("invite=", at)) != std::string::npos; ++at) ++lines;
-    CHECK(lines == kOnlineLaunchMaxInvites && kOnlineLaunchMaxInvites == 16);
+    CHECK(lines == kOnlineLaunchMaxInvites && kOnlineLaunchMaxInvites == 128);  // PlaydenMulti: was 16
     CHECK(text.rfind("written=1762700000\nconnect_lobby=7\ninvite=76561198000000001\n", 0) == 0);
-    CHECK(text.find("invite=76561198000000016\n") != std::string::npos &&
-          text.find("invite=76561198000000017") == std::string::npos);
+    CHECK(text.find("invite=76561198000000128\n") != std::string::npos &&
+          text.find("invite=76561198000000129") == std::string::npos);
   }
   // A value that would break a line, or a missing one, gives nothing.
   auto broken = Session();

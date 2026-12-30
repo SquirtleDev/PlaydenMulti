@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -31,7 +32,15 @@ struct FriendsSnapshot {
   bool needs_sign_in = false;
   bool connected = false;      // the Steam session is logged on
   std::vector<FriendView> friends;
+  std::vector<FriendView> incoming;  // friend requests to accept
+  std::vector<FriendView> outgoing;  // requests sent, waiting
 };
+
+// Parses what a player types to add a friend: friend code (account ID), SteamID64,
+// [U:1:n], STEAM_0:y:z, or a steamcommunity.com/profiles/<id> link. A bare username /
+// vanity name returns nullopt (the source resolves it). 0 = not an individual account.
+std::optional<std::uint64_t> ParseFriendTarget(const std::string& input);
+inline constexpr std::uint64_t kSteamId64Base = 76561197960265728ull;
 
 // What the friends come from: Playden's shared Steam session. Connect runs on the service worker; the
 // rest must be cheap and safe from any thread.
@@ -40,7 +49,16 @@ class FriendsSource {
   struct Friends {
     std::uint64_t account = 0;  // the SteamID these are the friends of; 0 before any list
     std::vector<FriendView> friends;
+    std::vector<FriendView> incoming;
+    std::vector<FriendView> outgoing;
   };
+  // Sends a friend request (or accepts one: same call) from `session`'s account to
+  // `target`. Runs on the service worker; must not disturb the shared session/logins.
+  // Returns "" on success, else a player-readable reason.
+  virtual std::string AddFriend(const StoredSession& session, std::uint64_t target,
+                                const std::atomic<bool>& cancel) = 0;
+  // Resolves a Steam username / vanity URL name to a SteamID64, 0 when not found.
+  virtual std::uint64_t ResolveVanity(const std::string& name, const std::atomic<bool>& cancel) = 0;
   virtual ~FriendsSource() = default;
   // Makes sure the session is logged on with `session`. Nothing goes to Steam when it already is.
   virtual bool Connect(const StoredSession& session, const std::atomic<bool>& cancel) = 0;
@@ -72,6 +90,12 @@ class FriendsService {
 
   // Signed in: friends are wanted. Off, the snapshot empties and the session is left alone.
   void SetWanted(bool wanted);
+  // Queues a friend request from the chosen sender account (any saved account; its
+  // session is used read-only, the active account never switches). `input` is a friend
+  // code / SteamID / username. Result lands in TakeAddResult.
+  void AddFriend(StoredSession sender, std::string sender_name, std::string input);
+  struct AddResult { bool ok = false; std::string message; };
+  std::optional<AddResult> TakeAddResult();
   // The account changed: the stored session is read again.
   void Invalidate();
   FriendsSnapshot Snapshot();
@@ -93,6 +117,9 @@ class FriendsService {
   FriendsSnapshot snapshot_;
   std::atomic<std::uint64_t> revision_{0};
   LogFn log_;
+  struct AddJob { StoredSession sender; std::string sender_name; std::string input; };
+  std::vector<AddJob> add_queue_;
+  std::optional<AddResult> add_result_;
   bool wanted_ = false;
   bool invalidated_ = true;
   bool stopping_ = false;

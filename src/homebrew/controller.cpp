@@ -9,13 +9,18 @@
 #include "steam/backend/workshop_listing_service.h"
 #include "steam/install_volumes.h"
 #include "steam/secret.h"
+#include "steam/local_session_repository.h"
 #include "library/cache.h"
 #include "epic/account_key.h"
 #include "gog/account_key.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <pthread.h>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
+#include <optional>
 #include <utility>
 
 namespace playden::homebrew {
@@ -508,21 +513,68 @@ void Controller::RefreshProfiles() {
   // (the active account refreshes live on start/switch and re-saves its cache); no
   // non-active token is used in the background. Prune first so removed or newly-active
   // owners don't leave stale games behind.
-  {
+  // Skip the reload when the saved-account set is unchanged: a non-active account's cache
+  // only changes while it is active, and switching changes the signature (active flags).
+  std::string signature;
+  for (const auto& profile : out)
+    signature += std::to_string(static_cast<int>(profile.store)) + ":" + profile.id + ":" +
+                 std::to_string(profile.account_key) + (profile.active ? ":a:" : ":s:") +
+                 (profile.has_session ? "1:" : "0:") + profile.display_name + "\n";
+  if (!merged_once_ || signature != merged_signature_) {
+    merged_signature_ = signature;
     std::vector<std::pair<Store, std::string>> valid_owners;
     for (const auto& profile : out)
       if (!profile.active && profile.has_session) valid_owners.emplace_back(profile.store, profile.id);
     model_.PruneMergedLibrary(valid_owners);
-    Storage storage(profile_root_);
-    for (const auto& profile : out) {
-      if (profile.active || profile.account_key == 0) continue;
-      const char* prefix = profile.store == Store::kEpic ? "library-epic-"
-                           : profile.store == Store::kGog ? "library-gog-" : "library-";
-      LibraryCache cache(storage, prefix);
-      auto snapshot = cache.Load(profile.account_key);
-      if (snapshot.ok() && !snapshot.value().games.empty())
-        model_.MergeCachedLibrary(profile.store, std::move(snapshot.value().games), profile.id, profile.display_name);
+    // Load every account's cache in parallel (up to 4 workers, each with its own Storage):
+    // with many saved accounts the serial parse was the slow part of startup/switching.
+    // Merging stays on this thread, in profile order, so owner precedence is unchanged.
+    struct MergedJob {
+      const LiveProfile* profile;
+      std::optional<LibrarySnapshot> snapshot;
+    };
+    std::vector<MergedJob> jobs;
+    for (const auto& profile : out)
+      if (!profile.active && profile.account_key != 0) jobs.push_back({&profile, std::nullopt});
+    std::atomic<std::size_t> next_job{0};
+    const std::string root = profile_root_;
+    const std::function<void()> load_jobs = [&] {
+      for (;;) {
+        const std::size_t index = next_job.fetch_add(1);
+        if (index >= jobs.size()) break;
+        const LiveProfile& profile = *jobs[index].profile;
+        const char* prefix = profile.store == Store::kEpic ? "library-epic-"
+                             : profile.store == Store::kGog ? "library-gog-" : "library-";
+        Storage storage(root);
+        LibraryCache cache(storage, prefix);
+        auto snapshot = cache.Load(profile.account_key);
+        if (snapshot.ok()) jobs[index].snapshot = std::move(snapshot.value());
+      }
+    };
+    const std::size_t workers = std::min<std::size_t>(4, jobs.size());
+    std::vector<pthread_t> threads;
+    for (std::size_t i = 1; i < workers; ++i) {  // this thread is one of the workers
+      pthread_attr_t attributes;
+      pthread_attr_init(&attributes);
+      pthread_attr_setstacksize(&attributes, 1 << 20);  // cache parsing, as the sharing worker
+      pthread_t thread{};
+      const int rc = pthread_create(
+          &thread, &attributes,
+          [](void* context) -> void* {
+            (*static_cast<const std::function<void()>*>(context))();
+            return nullptr;
+          },
+          const_cast<std::function<void()>*>(&load_jobs));
+      pthread_attr_destroy(&attributes);
+      if (rc != 0) break;  // fewer workers is fine: the queue is shared
+      threads.push_back(thread);
     }
+    load_jobs();
+    for (const pthread_t thread : threads) pthread_join(thread, nullptr);
+    for (auto& job : jobs)
+      if (job.snapshot && !job.snapshot->games.empty())
+        model_.MergeCachedLibrary(job.profile->store, std::move(job.snapshot->games), job.profile->id,
+                                  job.profile->display_name);
     merged_once_ = true;
   }
 }
@@ -4546,6 +4598,28 @@ std::vector<Friend> LoadFriendsCache(const std::string& root, std::uint64_t acco
 }  // namespace
 void Controller::TickFriends() {
   if (!friends_) return;
+  // Add Friend sends: load the chosen sender slot's session read-only (active account
+  // never switches, logins untouched) and queue it on the friends worker.
+  for (const auto& request : model_.TakeFriendAddRequests()) {
+    bool active = false;
+    for (const auto& profile : model_.state().profiles)
+      if (profile.id == request.profile_id && profile.active) active = true;
+    std::optional<StoredSession> session;
+    if (active) {
+      LocalSessionRepository repo(profile_root_);
+      if (auto loaded = repo.Load(); loaded.ok() && loaded.value()) session = *loaded.value();
+    } else if (!profile_root_.empty()) {
+      LocalSessionRepository repo(profile_root_ + "/profiles/steam/" + request.profile_id);
+      if (auto loaded = repo.Load(); loaded.ok() && loaded.value()) session = *loaded.value();
+    }
+    if (session) friends_->AddFriend(*session, request.sender_name, request.input);
+    else model_.SetFriendAddStatus("Couldn't load " + request.sender_name + "'s saved sign-in. Nothing changed.");
+  }
+  if (auto result = friends_->TakeAddResult()) {
+    model_.SetFriendAddStatus(result->message);
+    model_.ProfileNotice(result->ok ? "Friend request" : "Friend request failed", result->message, !result->ok);
+    friends_merge_signature_.clear();  // re-merge so requests/friends refresh
+  }
   const auto& account = model_.state().account(Store::kSteam);
   if (friends_account_ != account.id) {
     friends_account_ = account.id;
@@ -4582,6 +4656,24 @@ void Controller::TickFriends() {
     Friend person{view.steam_id, view.name, view.persona_state, view.app_id,
                   view.game_name, view.lobby_id, view.avatar_hash};
     person.owner_name = active_owner;
+    people.push_back(std::move(person));
+  }
+  for (const auto& view : friends_snapshot_.incoming) {
+    if (!view.steam_id || seen.count(view.steam_id)) continue;
+    seen[view.steam_id] = people.size();
+    Friend person{view.steam_id, view.name, view.persona_state, view.app_id,
+                  view.game_name, view.lobby_id, view.avatar_hash};
+    person.owner_name = active_owner;
+    person.relationship = 2;
+    people.push_back(std::move(person));
+  }
+  for (const auto& view : friends_snapshot_.outgoing) {
+    if (!view.steam_id || seen.count(view.steam_id)) continue;
+    seen[view.steam_id] = people.size();
+    Friend person{view.steam_id, view.name, view.persona_state, view.app_id,
+                  view.game_name, view.lobby_id, view.avatar_hash};
+    person.owner_name = active_owner;
+    person.relationship = 4;
     people.push_back(std::move(person));
   }
   for (const auto& profile : model_.state().profiles) {

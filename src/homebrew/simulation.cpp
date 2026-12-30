@@ -40,6 +40,7 @@
 #include <string_view>
 #include <utility>
 #include <type_traits>
+#include <unordered_map>
 
 namespace playden::homebrew {
 std::string FormatDownloadRate(std::optional<std::uint64_t> rate, std::optional<int> eta, const std::string& server_name) {
@@ -1579,6 +1580,11 @@ std::vector<InstallRequest> Simulation::TakeInstallRequests() {
 std::vector<CloudRequest> Simulation::TakeCloudRequests() {
     auto requests = std::move(pending_cloud_requests_);
     pending_cloud_requests_.clear();
+    return requests;
+}
+std::vector<Simulation::FriendAddRequest> Simulation::TakeFriendAddRequests() {
+    auto requests = std::move(pending_friend_adds_);
+    pending_friend_adds_.clear();
     return requests;
 }
 
@@ -4637,6 +4643,12 @@ void Simulation::ProfileNotice(const std::string& message, const std::string& de
     rebuild_view();
 }
 
+void Simulation::SetProfiles(std::vector<LiveProfile> profiles) {
+    state_.profiles = std::move(profiles);
+    // The browsed account was removed: fall back to All (the merged library) instead of an empty grid.
+    if (reconcile_account_scope(state_)) rebuild_view();
+}
+
 void Simulation::MergeCachedLibrary(Store store, std::vector<playden::GameSummary> games,
                                     std::string owner_slot, std::string owner_name) {
     if (!live()) return;
@@ -4660,10 +4672,14 @@ void Simulation::MergeCachedLibrary(Store store, std::vector<playden::GameSummar
         game.owned_by_active = false;
         game.owner_name = owner_name;
         game.owner_slot = owner_slot;
+        game.owner_slots = {owner_slot};
         apply_play_history(game, play_history_);
         auto [it, inserted] = merged_cache_.try_emplace(game.id, std::move(game));
         if (!inserted) {  // another saved account also owns it: aggregate stats, keep first owner
             auto& kept = it->second;
+            // ...but remember every owner, so per-account browsing lists it under each of them.
+            if (std::find(kept.owner_slots.begin(), kept.owner_slots.end(), owner_slot) == kept.owner_slots.end())
+                kept.owner_slots.push_back(owner_slot);
             if (game.playtime_minutes.value_or(0) > kept.playtime_minutes.value_or(0))
                 kept.playtime_minutes = game.playtime_minutes;
             if (game.last_played.value_or(0) > kept.last_played.value_or(0))
@@ -4680,6 +4696,11 @@ void Simulation::MergeCachedLibrary(Store store, std::vector<playden::GameSummar
         if (!find_game(state_, it->first)) state_.games.push_back(it->second);
         else {
             for (auto& shown : state_.games) if (shown.id == it->first) {
+                shown.owner_slots = it->second.owner_slots;
+                if (!shown.owned_by_active) {  // the merged copy itself: its primary owner may have changed
+                    shown.owner_slot = it->second.owner_slot;
+                    shown.owner_name = it->second.owner_name;
+                }
                 if (it->second.playtime_minutes.value_or(0) > shown.playtime_minutes.value_or(0))
                     shown.playtime_minutes = it->second.playtime_minutes;
                 if (it->second.last_played.value_or(0) > shown.last_played.value_or(0))
@@ -4693,15 +4714,36 @@ void Simulation::MergeCachedLibrary(Store store, std::vector<playden::GameSummar
 void Simulation::PruneMergedLibrary(const std::vector<std::pair<Store, std::string>>& valid_owners) {
     if (!live()) return;
     // Slot ids repeat across stores ("profile-1" on Steam and Epic), so owners key by store+slot.
-    const auto valid = [&valid_owners](const Game& game) {
-        return std::any_of(valid_owners.begin(), valid_owners.end(), [&game](const auto& owner) {
-            return owner.first == game.id.store && owner.second == game.owner_slot;
+    const auto valid_slot = [&valid_owners](Store store, const std::string& slot) {
+        return std::any_of(valid_owners.begin(), valid_owners.end(), [&](const auto& owner) {
+            return owner.first == store && owner.second == slot;
         });
     };
-    for (auto it = merged_cache_.begin(); it != merged_cache_.end();)
-        it = valid(it->second) ? std::next(it) : merged_cache_.erase(it);
-    std::erase_if(state_.games, [&valid](const Game& game) {
-        return !game.owned_by_active && !game.owner_slot.empty() && !valid(game);
+    // Drop owners that are gone or became active; a game another saved account still owns stays, with that
+    // account promoted to primary owner (its name from the profile list).
+    const auto prune_owners = [&](Game& game) {
+        if (game.owner_slots.empty() && !game.owner_slot.empty()) game.owner_slots = {game.owner_slot};
+        std::erase_if(game.owner_slots,
+                      [&](const std::string& slot) { return !valid_slot(game.id.store, slot); });
+        if (!game.owned_by_active && !game.owner_slots.empty() &&
+            std::find(game.owner_slots.begin(), game.owner_slots.end(), game.owner_slot) == game.owner_slots.end()) {
+            game.owner_slot = game.owner_slots.front();
+            for (const auto& profile : state_.profiles)
+                if (profile.store == game.id.store && profile.id == game.owner_slot)
+                    game.owner_name = profile.display_name;
+        }
+        if (game.owner_slots.empty() && !valid_slot(game.id.store, game.owner_slot)) {
+            game.owner_slot.clear();
+            game.owner_name.clear();
+        }
+    };
+    for (auto it = merged_cache_.begin(); it != merged_cache_.end();) {
+        prune_owners(it->second);
+        it = it->second.owner_slots.empty() ? merged_cache_.erase(it) : std::next(it);
+    }
+    for (auto& game : state_.games) prune_owners(game);
+    std::erase_if(state_.games, [](const Game& game) {
+        return !game.owned_by_active && game.owner_slots.empty();
     });
     rebuild_view();
 }
@@ -4724,7 +4766,7 @@ bool Simulation::OpenPendingGame(const std::string& game_key) {
 }
 
 void Simulation::queue_service_action(ServiceAction action, Store store, std::string profile_id, std::string pending_game) {
-    constexpr std::size_t kMaxPendingActions = 32;
+    constexpr std::size_t kMaxPendingActions = 256;  // PlaydenMulti: was 32, dropped queued account actions
     const bool barrier = action == ServiceAction::SignOut || action == ServiceAction::SwitchAccount;
     if (barrier && std::find_if(pending_service_actions_.begin(), pending_service_actions_.end(), [&](const ServiceRequest& pending) {
             return pending.action == action && pending.store == store;
@@ -5819,6 +5861,7 @@ bool Simulation::UpdateLibrary(LibraryUpdate update) {
             for (auto& shown_game : state_.games) if (shown_game.id == cached_id) {
                 shown = true;
                 shown_game.owned_by_active = true;
+                shown_game.owner_slots = cached.owner_slots;  // still listed under its other owners
                 if (cached.playtime_minutes.value_or(0) > shown_game.playtime_minutes.value_or(0))
                     shown_game.playtime_minutes = cached.playtime_minutes;
                 if (cached.last_played.value_or(0) > shown_game.last_played.value_or(0))
@@ -9286,6 +9329,16 @@ void Simulation::rebuild_view() {
             if (!workshop_online_value) workshop_online_value = workshop_mode(state_.navigation.selected_game_id) == "online";
             return *workshop_online_value;
         };
+        // PlaydenMulti: the Invite sheet lists every friend; a linear find_friend per row is O(F^2).
+        std::unordered_map<std::uint64_t, const Friend*> invite_friends;
+        if (modal.id == "invite-friends") {
+            invite_friends.reserve(state_.friends.size() * 2);
+            for (const auto& person : state_.friends) invite_friends.try_emplace(person.steam_id, &person);
+        }
+        const auto invite_person = [&](std::uint64_t id) -> const Friend* {
+            const auto found = invite_friends.find(id);
+            return found == invite_friends.end() ? nullptr : found->second;
+        };
         for (const auto& action_key : modal.action_keys) {
             auto& item = row(action_key, RowKind::Action, action_label(action_key), action_key);
             if (IsLayoutModal(modal.id)) {
@@ -9362,7 +9415,7 @@ void Simulation::rebuild_view() {
             if (modal.id == "invite-friends") {
                 if (action_key.rfind("invite-friend-", 0) == 0) {
                     const auto id = std::strtoull(action_key.c_str() + std::strlen("invite-friend-"), nullptr, 10);
-                    const auto* person = find_friend(id);
+                    const auto* person = invite_person(id);
                     item.kind = RowKind::Toggle;
                     item.title = person ? person->name : "A friend";
                     if (person) {
@@ -9374,7 +9427,7 @@ void Simulation::rebuild_view() {
                     item.enabled = item.selected || invite_choice_.size() < rt::kOnlineLaunchMaxInvites;
                 } else if (action_key == "invite-play") {
                     std::size_t chosen = 0;
-                    for (const auto id : invite_choice_) chosen += find_friend(id) != nullptr;
+                    for (const auto id : invite_choice_) chosen += invite_person(id) != nullptr;
                     item.title = chosen ? "Play and invite " + std::to_string(chosen) : "Play and invite";
                     item.enabled = chosen > 0;
                     if (invite_choice_.size() >= rt::kOnlineLaunchMaxInvites)
@@ -11303,7 +11356,7 @@ void Simulation::rebuild_view() {
             });
             std::vector<std::string> legends;
             if (entry == entries.end() || entry->kind == RailEntryKind::kScope || entry->kind == RailEntryKind::kStoreAll ||
-                entry->kind == RailEntryKind::kStoreCollection)
+                entry->kind == RailEntryKind::kStoreCollection || entry->kind == RailEntryKind::kAccount)
                 legends.push_back("Cross Show");
             else if (entry->kind == RailEntryKind::kStoreFolder)
                 legends.push_back(entry->open ? "Cross Close" : "Cross Open");
@@ -11944,46 +11997,97 @@ void Simulation::rebuild_view() {
             view_.legends.insert(view_.legends.begin() + 2, "Square Upload all");
     } else if (state_.navigation.route == Route::Friends) {
         view_.title = "Friends";
-        static constexpr std::array<const char*, 3> sections = {"Online", "In my games", "All"};
+        static constexpr std::array<const char*, 4> sections = {"Online", "In my games", "All", "Add friend"};
         auto& section = state_.navigation.friends_filter;
-        section = std::clamp(section, 0, 2);
-        std::size_t online = 0;
-        for (const auto& person : state_.friends) online += person.persona_state != 0;
-        // How the account shows to friends first (Triangle changes it), then the friends' counts.
+        section = std::clamp(section, 0, 3);
+        std::size_t online = 0, friend_count = 0, incoming_count = 0;
+        for (const auto& person : state_.friends) {
+            if (person.relationship == 3) { ++friend_count; online += person.persona_state != 0; }
+            if (person.relationship == 2) ++incoming_count;
+        }
         view_.subtitle = state_.steam_invisible ? "You appear invisible" : "You appear online";
-        if (!state_.friends.empty())
-            view_.subtitle += " · " + std::to_string(online) + " online · " + std::to_string(state_.friends.size()) +
-                              (state_.friends.size() == 1 ? " friend" : " friends");
-        for (int index = 0; index < 3; ++index) {
+        if (friend_count)
+            view_.subtitle += " · " + std::to_string(online) + " online · " + std::to_string(friend_count) +
+                              (friend_count == 1 ? " friend" : " friends");
+        if (incoming_count) view_.subtitle += " · " + std::to_string(incoming_count) + " request" + (incoming_count == 1 ? "" : "s");
+        for (int index = 0; index < 4; ++index) {
             auto& entry = row("friends-filter-" + std::to_string(index), RowKind::Choice, sections[static_cast<std::size_t>(index)],
                               "friends-filter");
-            entry.value = std::to_string(friends_in_section(index).size());
+            entry.value = index == 3 ? (incoming_count ? std::to_string(incoming_count) : std::string("+"))
+                                     : std::to_string(friends_in_section(index).size());
             entry.selected = index == section;
         }
-        for (const auto* person : friends_in_section(section)) {
-            const auto game = friend_game(*person);
-            const bool joinable = person->lobby_id && game.valid();
-            auto& tile = row("friend-" + std::to_string(person->steam_id), RowKind::Action, person->name,
-                             joinable ? "friend-join" : game.valid() ? "friend-open" : "");
-            const auto [status, tone] = friend_status(*person);
-            tile.subtitle = person->cached ? "Saved account friend" : status;
-            if (!person->owner_name.empty()) {
-                tile.subtitle += " · via " + person->owner_name;
-                tile.badge = person->owner_name;
+        if (section == 3) {
+            // Add Friend (PlaydenMulti): pick which saved Steam account sends, then code/username.
+            std::vector<const LiveProfile*> senders;
+            for (const auto& profile : state_.profiles)
+                if (profile.store == Store::kSteam && profile.has_session) senders.push_back(&profile);
+            const LiveProfile* sender = nullptr;
+            for (const auto* profile : senders)
+                if (profile->id == state_.friend_add_sender_id) sender = profile;
+            if (!sender) for (const auto* profile : senders) if (profile->active) sender = profile;
+            if (!sender && !senders.empty()) sender = senders.front();
+            auto& from = row("friend-add-sender", RowKind::Action,
+                             "Send from: " + (sender ? sender->display_name : std::string("No Steam account")),
+                             senders.size() > 1 ? "friend-add-sender" : "");
+            from.subtitle = senders.size() > 1
+                ? "Cross switches account (" + std::to_string(senders.size()) + " saved). Requests show this account as sender."
+                : "Requests show this account as sender.";
+            if (sender && sender->account_key > 76561197960265728ull) {
+                auto& code = row("friend-add-mycode", RowKind::Status,
+                                 "Your friend code: " + std::to_string(sender->account_key - 76561197960265728ull), "");
+                code.subtitle = "For " + sender->display_name + " — give this to friends so they can add you.";
+                code.enabled = false;
             }
-            tile.tone = tone;
-            tile.game_id = game;
-            // Join only where it can start the game; the sheet says why elsewhere.
-            if (joinable && join_refusal(game).empty()) tile.value = "Join";
+            auto& by_code = row("friend-add-code", RowKind::Action, "Add by friend code / SteamID", "friend-add-code");
+            by_code.subtitle = "Friend code, SteamID64, [U:1:n] or profile link.";
+            auto& by_name = row("friend-add-name", RowKind::Action, "Add by username", "friend-add-name");
+            by_name.subtitle = "Steam username / vanity URL name.";
+            if (!state_.friend_add_status.empty()) {
+                auto& status = row("friend-add-status", RowKind::Status, state_.friend_add_status, "");
+                status.enabled = false;
+            }
+            for (const auto& person : state_.friends) {
+                if (person.relationship == 2) {
+                    auto& tile = row("friend-request-" + std::to_string(person.steam_id), RowKind::Action,
+                                     person.name.empty() ? "Steam user" : person.name, "friend-accept");
+                    tile.subtitle = "Wants to be friends" + (person.owner_name.empty() ? std::string{} : " with " + person.owner_name);
+                    tile.value = "Accept";
+                    tile.badge = person.owner_name;
+                } else if (person.relationship == 4) {
+                    auto& tile = row("friend-outgoing-" + std::to_string(person.steam_id), RowKind::Status,
+                                     person.name.empty() ? "Steam user" : person.name, "");
+                    tile.subtitle = "Request sent" + (person.owner_name.empty() ? std::string{} : " from " + person.owner_name) + " — waiting";
+                    tile.enabled = false;
+                }
+            }
+            auto& note = row("friend-add-note", RowKind::Status, "Epic / GOG friends", "");
+            note.subtitle = "Epic and GOG don't expose friend requests to Playden yet — add friends in their own apps; Steam is full here.";
+            note.enabled = false;
+        } else {
+            for (const auto* person : friends_in_section(section)) {
+                const auto game = friend_game(*person);
+                const bool joinable = person->lobby_id && game.valid();
+                auto& tile = row("friend-" + std::to_string(person->steam_id), RowKind::Action, person->name,
+                                 joinable ? "friend-join" : game.valid() ? "friend-open" : "");
+                const auto [status, tone] = friend_status(*person);
+                tile.subtitle = person->cached ? "Saved account friend" : status;
+                if (!person->owner_name.empty()) {
+                    tile.subtitle += " · via " + person->owner_name;
+                    tile.badge = person->owner_name;
+                }
+                tile.tone = tone;
+                tile.game_id = game;
+                if (joinable && join_refusal(game).empty()) tile.value = "Join";
+            }
+            if (view_.rows.size() == sections.size()) {
+                const char* empty = state_.friends_need_sign_in ? "Sign in to Steam to see your friends."
+                                  : !state_.friends_connected && state_.friends.empty() ? "Connecting to Steam…"
+                                  : section == 0 ? "No friends online"
+                                  : section == 1 ? "No friends are playing your games" : "No friends yet";
+                row("friends-empty", RowKind::Status, empty, "").enabled = false;
+            }
         }
-        if (view_.rows.size() == sections.size()) {
-            const char* empty = state_.friends_need_sign_in ? "Sign in to Steam to see your friends."
-                              : !state_.friends_connected && state_.friends.empty() ? "Connecting to Steam…"
-                              : section == 0 ? "No friends online"
-                              : section == 1 ? "No friends are playing your games" : "No friends yet";
-            row("friends-empty", RowKind::Status, empty, "").enabled = false;
-        }
-        // The tab opens on its first friend.
         if (state_.navigation.focus_key.empty() || std::none_of(view_.rows.begin(), view_.rows.end(), [this](const ViewRow& item) {
                 return item.key == state_.navigation.focus_key;
             }))
@@ -11997,6 +12101,10 @@ void Simulation::rebuild_view() {
             view_.legends.push_back("Square Open game");
         } else if (focused != view_.rows.end() && focused->action == "friend-open") {
             view_.legends.push_back("Cross Open game");
+        } else if (focused != view_.rows.end() && focused->action == "friend-accept") {
+            view_.legends.push_back("Cross Accept request");
+        } else if (focused != view_.rows.end() && focused->action.rfind("friend-add", 0) == 0) {
+            view_.legends.push_back("Cross " + focused->title);
         } else if (focused != view_.rows.end() && focused->kind == RowKind::Choice) {
             view_.legends.push_back("Cross Select");
         }
@@ -13051,6 +13159,20 @@ void Simulation::commit_editor() {
         state_.editor.secret = false;
         state_.editor.revealed = false;
         state_.navigation.focus_key = next;
+        return;
+    }
+    if (state_.editor.purpose == "Friend code or SteamID" || state_.editor.purpose == "Steam username") {
+        const LiveProfile* sender = nullptr;
+        for (const auto& profile : state_.profiles)
+            if (profile.store == Store::kSteam && profile.has_session && profile.id == state_.friend_add_sender_id) sender = &profile;
+        if (!sender) for (const auto& profile : state_.profiles)
+            if (profile.store == Store::kSteam && profile.has_session && profile.active) sender = &profile;
+        if (!sender) for (const auto& profile : state_.profiles)
+            if (profile.store == Store::kSteam && profile.has_session) { sender = &profile; break; }
+        if (sender && !state_.editor.value.empty()) {
+            pending_friend_adds_.push_back({sender->id, sender->display_name, state_.editor.value});
+            state_.friend_add_status = "Sending request from " + sender->display_name + "…";
+        } else state_.friend_add_status = "No saved Steam account to send from.";
         return;
     }
     if (state_.editor.purpose == "Preset name") { commit_my_preset_name(); return; }
@@ -14448,8 +14570,36 @@ void Simulation::activate() {
         // Finished uninstalls go too; stopped ones still need the player.
         std::erase_if(state_.ended_uninstalls, [](const EndedUninstall& ended) { return ended.stopped.empty(); });
     } else if (action_name == "friends-filter") {
-        state_.navigation.friends_filter = std::clamp(std::atoi(selected.key.c_str() + std::strlen("friends-filter-")), 0, 2);
+        state_.navigation.friends_filter = std::clamp(std::atoi(selected.key.c_str() + std::strlen("friends-filter-")), 0, 3);
         state_.navigation.focus_key.clear();  // its first friend
+    } else if (action_name == "friend-add-sender") {
+        std::vector<const LiveProfile*> senders;
+        for (const auto& profile : state_.profiles)
+            if (profile.store == Store::kSteam && profile.has_session) senders.push_back(&profile);
+        if (!senders.empty()) {
+            std::size_t at = 0;
+            for (std::size_t i = 0; i < senders.size(); ++i)
+                if (senders[i]->id == state_.friend_add_sender_id) at = i + 1;
+            if (state_.friend_add_sender_id.empty())
+                for (std::size_t i = 0; i < senders.size(); ++i) if (senders[i]->active) at = i + 1;
+            state_.friend_add_sender_id = senders[at % senders.size()]->id;
+        }
+    } else if (action_name == "friend-add-code") {
+        start_editor("Friend code or SteamID", "");
+    } else if (action_name == "friend-add-name") {
+        start_editor("Steam username", "");
+    } else if (action_name == "friend-accept") {
+        const auto id = std::strtoull(selected.key.c_str() + std::strlen("friend-request-"), nullptr, 10);
+        const Friend* person = find_friend(id);
+        // Accept from the account the request was sent to (active owner shown on the row).
+        const LiveProfile* sender = nullptr;
+        for (const auto& profile : state_.profiles)
+            if (profile.store == Store::kSteam && profile.has_session && profile.active) sender = &profile;
+        if (sender && id) {
+            pending_friend_adds_.push_back({sender->id, sender->display_name, std::to_string(id)});
+            state_.friend_add_status = "Accepting " + (person && !person->name.empty() ? person->name : std::string("request")) +
+                                       " on " + sender->display_name + "…";
+        }
     } else if (action_name == "friend-join") {
         open_join_sheet(std::strtoull(selected.key.c_str() + std::strlen("friend-"), nullptr, 10));
     } else if (action_name == "friend-open") {
@@ -18495,12 +18645,19 @@ std::vector<RecipeSearchResult> Simulation::SearchRecipeGames(GameId id, std::st
         results.push_back({game, name->second, offers.size()});
     }
     // By name as the search reads it (case and accents aside), then the release's order of stores and keys.
-    std::stable_sort(results.begin(), results.end(), [](const RecipeSearchResult& left, const RecipeSearchResult& right) {
-        const auto left_words = SearchWords(left.name), right_words = SearchWords(right.name);
-        if (left_words != right_words) return left_words < right_words;
-        return left.game < right.game;
+    // PlaydenMulti: fold each name once, not per sort comparison.
+    std::vector<std::pair<std::vector<std::string>, std::size_t>> order;
+    order.reserve(results.size());
+    for (std::size_t index = 0; index < results.size(); ++index)
+        order.emplace_back(SearchWords(results[index].name), index);
+    std::stable_sort(order.begin(), order.end(), [&](const auto& left, const auto& right) {
+        if (left.first != right.first) return left.first < right.first;
+        return results[left.second].game < results[right.second].game;
     });
-    return results;
+    std::vector<RecipeSearchResult> sorted;
+    sorted.reserve(results.size());
+    for (const auto& entry : order) sorted.push_back(std::move(results[entry.second]));
+    return sorted;
 }
 
 namespace {
@@ -22823,26 +22980,49 @@ std::pair<std::string, std::string> Simulation::friend_status(const Friend& pers
 }
 
 std::vector<const Friend*> Simulation::friends_in_section(int section) const {
-    std::vector<const Friend*> out;
+    // PlaydenMulti: friend_game() is a linear scan of the library, so calling it inside the sort
+    // comparator (plus a folded-name allocation per comparison) made this O(F log F x G) at
+    // 1000s of friends x 1000s of games, ~4x per rebuild (section counts + the list). Build the
+    // app -> game map once (friend_game's exact choice: the Steam copy wins, else first in
+    // library order) and decorate each friend with its rank and folded name before sorting.
+    std::unordered_map<std::uint32_t, GameId> by_app;
+    bool by_app_built = false;
+    const auto game_of = [&](const Friend& person) -> GameId {
+        if (person.app_id == 0) return {};
+        if (!by_app_built) {
+            by_app_built = true;
+            by_app.reserve(state_.games.size() * 2);
+            for (const auto& game : state_.games)
+                if (const auto app = steam_app_of(game.id)) by_app.try_emplace(app, game.id);
+            for (const auto& game : state_.games)
+                if (game.id.steam_app()) by_app[*game.id.steam_app()] = game.id;
+        }
+        const auto found = by_app.find(person.app_id);
+        return found == by_app.end() ? GameId{} : found->second;
+    };
+    struct Decorated { const Friend* person; int rank; std::string folded; };
+    std::vector<Decorated> decorated;
+    decorated.reserve(state_.friends.size());
     for (const auto& person : state_.friends) {
+        if (person.relationship != 3) continue;
         if (section == 0 && person.persona_state == 0) continue;
-        if (section == 1 && (person.persona_state == 0 || !friend_game(person).valid())) continue;
-        out.push_back(&person);
+        if (section == 1 && (person.persona_state == 0 || !game_of(person).valid())) continue;
+        // In a lobby of a library game, playing, online, away, offline; then by name.
+        int rank;
+        if (person.persona_state == 0) rank = 4;
+        else if (person.app_id != 0 || !person.game_name.empty())
+            rank = person.lobby_id && game_of(person).valid() ? 0 : 1;
+        else rank = person.persona_state == 1 || person.persona_state > 4 ? 2 : 3;
+        std::string folded = person.name;
+        for (auto& c : folded) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        decorated.push_back({&person, rank, std::move(folded)});
     }
-    // In a lobby of a library game, playing, online, away, offline; then by name.
-    const auto rank = [this](const Friend& person) {
-        if (person.persona_state == 0) return 4;
-        if (person.app_id != 0 || !person.game_name.empty()) return person.lobby_id && friend_game(person).valid() ? 0 : 1;
-        return person.persona_state == 1 || person.persona_state > 4 ? 2 : 3;
-    };
-    const auto folded = [](std::string value) {
-        for (auto& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return value;
-    };
-    std::stable_sort(out.begin(), out.end(), [&](const Friend* left, const Friend* right) {
-        const int a = rank(*left), b = rank(*right);
-        return a != b ? a < b : folded(left->name) < folded(right->name);
+    std::stable_sort(decorated.begin(), decorated.end(), [](const Decorated& left, const Decorated& right) {
+        return left.rank != right.rank ? left.rank < right.rank : left.folded < right.folded;
     });
+    std::vector<const Friend*> out;
+    out.reserve(decorated.size());
+    for (const auto& entry : decorated) out.push_back(entry.person);
     return out;
 }
 
@@ -22878,8 +23058,10 @@ bool Simulation::move_friends(int delta_x, int delta_y) {
     if (view_.rows.empty()) return true;
     const auto rail = [](const ViewRow& item) { return item.key.rfind("friends-filter-", 0) == 0; };
     std::vector<int> tiles;
-    for (int index = 0; index < static_cast<int>(view_.rows.size()); ++index)
-        if (view_.rows[static_cast<std::size_t>(index)].key.rfind("friend-", 0) == 0) tiles.push_back(index);
+    for (int index = 0; index < static_cast<int>(view_.rows.size()); ++index) {
+        const auto& item = view_.rows[static_cast<std::size_t>(index)];
+        if (item.key.rfind("friend-", 0) == 0 && item.enabled) tiles.push_back(index);
+    }
     const int current = std::clamp(view_.focused_row, 0, static_cast<int>(view_.rows.size()) - 1);
     const auto focus = [this](int index) {
         state_.navigation.selected_index = index;
@@ -22887,7 +23069,7 @@ bool Simulation::move_friends(int delta_x, int delta_y) {
     };
     if (rail(view_.rows[static_cast<std::size_t>(current)])) {
         if (delta_y != 0) {
-            const int section = std::clamp(state_.navigation.friends_filter + (delta_y > 0 ? 1 : -1), 0, 2);
+            const int section = std::clamp(state_.navigation.friends_filter + (delta_y > 0 ? 1 : -1), 0, 3);
             if (section == state_.navigation.friends_filter) return true;
             state_.navigation.friends_filter = section;
             state_.navigation.focus_key = "friends-filter-" + std::to_string(section);

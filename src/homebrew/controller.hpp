@@ -204,6 +204,7 @@ class Controller {
   std::string profile_root_;
   bool profiles_dirty_ = true;
   bool merged_once_ = false;  // merged all-accounts library loaded at least once this run
+  std::string merged_signature_;  // saved-account signature the merged library was loaded for (skip reloads)
   std::map<Store, std::string> profile_snapshot_names_;
   void Reauthenticate();
   // quiet: an automatic retry keeps the failure on screen instead of showing Restoring.
